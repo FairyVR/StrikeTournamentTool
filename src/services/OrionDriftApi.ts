@@ -183,6 +183,90 @@ export async function clearWhitelist(stationId: string, stationName: string): Pr
     return results;
 }
 
+export interface ArenaWhitelistInfo {
+    arenaKey: string;
+    displayName: string;
+    whitelistEnabled: boolean;
+    team0Players: string[];
+    team1Players: string[];
+}
+
+export async function verifyWhitelist(stationId: string, stationName: string): Promise<ArenaWhitelistInfo[]> {
+    if (!isConfigured()) {
+        const mockPlayers = ['Player1', 'Player2', 'Player3'];
+        return ARENA_KEYS.map(key => ({
+            arenaKey: key,
+            displayName: ARENA_DISPLAY[key],
+            whitelistEnabled: true,
+            team0Players: mockPlayers,
+            team1Players: mockPlayers,
+        }));
+    }
+
+    const configUrl = `${API_BASE}/stations/${stationId}/config?include_fleet_config=true&include_event_config=false`;
+
+    try {
+        const response = await makeRequest(configUrl, {
+            headers: { 'x-api-key': API_KEY },
+        });
+
+        if (!response.ok) {
+            throw new Error(`API error ${response.status}: ${await response.text()}`);
+        }
+
+        const config = await response.json() as Record<string, any>;
+        const results: ArenaWhitelistInfo[] = [];
+
+        for (const arenaKey of ARENA_KEYS) {
+            const prefix = `loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.`;
+            const enabled0 = config[`${prefix}buseteam0whitelist`];
+            const enabled1 = config[`${prefix}buseteam1whitelist`];
+            const raw0 = config[`${prefix}team0whitelist`] || '';
+            const raw1 = config[`${prefix}team1whitelist`] || '';
+
+            const whitelistEnabled = enabled0 === 'true' || enabled1 === 'true';
+            const parsePlayers = (raw: string) =>
+                raw.split(',')
+                    .map((s: string) => s.trim())
+                    .filter((s: string) => s && !s.startsWith('This,') && s !== '⁣');
+
+            results.push({
+                arenaKey,
+                displayName: ARENA_DISPLAY[arenaKey],
+                whitelistEnabled,
+                team0Players: parsePlayers(raw0),
+                team1Players: parsePlayers(raw1),
+            });
+        }
+
+        return results;
+    } catch (err: any) {
+        console.error(`[OrionDriftApi] Error verifying whitelist on ${stationName}:`, err);
+        throw err;
+    }
+}
+
+export async function clearAllWhitelists(): Promise<{ stationName: string; results: WhitelistResult[] }[]> {
+    if (!isConfigured()) {
+        console.log('[OrionDriftApi] [MOCK] Clearing all whitelists');
+        return getMockStations().map(s => ({
+            stationName: s.stationName,
+            results: ARENA_KEYS.map(key => ({ stationName: s.stationName, arenaKey: key, success: true })),
+        }));
+    }
+
+    const stations = await fetchStations();
+    const strikeStations = stations.filter(s => s.fleetName === 'Strike');
+    const allResults: { stationName: string; results: WhitelistResult[] }[] = [];
+
+    for (const station of strikeStations) {
+        const results = await clearWhitelist(station.stationId, station.stationName);
+        allResults.push({ stationName: station.stationName, results });
+    }
+
+    return allResults;
+}
+
 function getMockStations(): StationInfo[] {
     return [
         { stationId: 'mock-001', stationName: 'FieldHouse US East 1', region: 'us-east-1', playerCount: 42, online: true, fleetName: 'Strike' },

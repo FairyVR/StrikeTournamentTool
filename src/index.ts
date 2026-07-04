@@ -1,7 +1,7 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
-import { Client, GatewayIntentBits, Collection, REST, Routes, EmbedBuilder } from 'discord.js';
+import { Client, GatewayIntentBits, Collection, REST, Routes } from 'discord.js';
 import fs from 'fs';
 import path from 'path';
 
@@ -55,8 +55,6 @@ async function registerCommands(): Promise<void> {
         if (!clientId) return;
 
         if (guildId) {
-            console.log(`[Commands] Clearing existing guild commands...`);
-            await rest.put(Routes.applicationCommands(clientId), { body: [] });
             console.log(`[Commands] Registering ${commands.length} commands to guild ${guildId}...`);
             await rest.put(Routes.applicationGuildCommands(clientId, guildId), { body: commands });
         } else {

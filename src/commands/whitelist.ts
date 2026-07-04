@@ -14,11 +14,16 @@ import { TournamentClient } from '../index';
 
 export const data = new SlashCommandBuilder()
     .setName('whitelist')
-    .setDescription('Whitelist all members of a role on tournament arenas')
+    .setDescription('Whitelist players on tournament arenas')
     .addRoleOption(option =>
         option.setName('role')
-            .setDescription('The tournament player role')
-            .setRequired(true)
+            .setDescription('Role whose members to whitelist (optional if using /players)')
+            .setRequired(false)
+    )
+    .addStringOption(option =>
+        option.setName('players')
+            .setDescription('Comma-separated player names (optional if using /role)')
+            .setRequired(false)
     );
 
 export async function execute(interaction: ChatInputCommandInteraction): Promise<void> {
@@ -31,28 +36,60 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
         return;
     }
 
-    const role = interaction.options.getRole('role', true) as Role;
-    const guild = interaction.guild;
-    if (!guild) {
-        await interaction.reply({ content: '❌ This command can only be used in a server.', ephemeral: true });
+    const role = interaction.options.getRole('role', false) as Role | null;
+    const playersStr = interaction.options.getString('players', false);
+
+    if (!role && !playersStr) {
+        await interaction.reply({ content: '❌ You must provide either a role or a comma-separated list of player names.', ephemeral: true });
         return;
     }
 
-    await interaction.deferReply({ ephemeral: true });
-
-    const membersWithRole = await guild.members.fetch();
-    const players = membersWithRole
-        .filter(m => m.roles.cache.has(role.id))
-        .map(m => m.displayName)
-        .filter(Boolean);
-
-    if (players.length === 0) {
-        await interaction.editReply('❌ No members found with that role.');
+    if (role && playersStr) {
+        await interaction.reply({ content: '❌ Provide either a role OR player names, not both.', ephemeral: true });
         return;
     }
 
-    if (players.length > 50) {
-        await interaction.editReply(`❌ Too many players (${players.length}). Max 50 allowed for arena whitelists.`);
+    let playerNames: string[] = [];
+    let sourceLabel = '';
+
+    if (role) {
+        if (!interaction.guild) {
+            await interaction.reply({ content: '❌ This command can only be used in a server.', ephemeral: true });
+            return;
+        }
+
+        await interaction.deferReply({ ephemeral: true });
+
+        const membersWithRole = await interaction.guild.members.fetch();
+        playerNames = membersWithRole
+            .filter(m => m.roles.cache.has(role.id))
+            .map(m => m.displayName)
+            .filter(Boolean);
+        sourceLabel = `Role: **${role.name}**`;
+
+        if (playerNames.length === 0) {
+            await interaction.editReply('❌ No members found with that role.');
+            return;
+        }
+    } else {
+        await interaction.deferReply({ ephemeral: true });
+
+        playerNames = playersStr!
+            .split(',')
+            .map(s => s.trim())
+            .filter(s => s.length > 0);
+        sourceLabel = `Custom: **${playerNames.length} players**`;
+
+        if (playerNames.length === 0) {
+            await interaction.editReply('❌ No valid player names provided.');
+            return;
+        }
+    }
+
+    playerNames = playerNames.map(n => n.replace(/,/g, ''));
+
+    if (playerNames.length > 50) {
+        await interaction.editReply(`❌ Too many players (${playerNames.length}). Max 50 allowed.`);
         return;
     }
 
@@ -79,7 +116,7 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
 
     const embed = new EmbedBuilder()
         .setTitle('🎯 Whitelist Tournament Players')
-        .setDescription(`Role: **${role.name}** (${players.length} players)\n\nSelect a station to whitelist all players on all 4 ranked arenas.`)
+        .setDescription(`${sourceLabel}\n\nSelect a station to whitelist on all 4 ranked arenas.`)
         .setColor('#5865F2')
         .setFooter({ text: `${strikeStations.length} Strike stations online` })
         .setTimestamp();
@@ -100,28 +137,31 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
             embeds: [
                 new EmbedBuilder()
                     .setTitle('⏳ Whitelisting...')
-                    .setDescription(`Setting whitelist on **${chosenStation.stationName}** for ${players.length} players...`)
+                    .setDescription(`Setting whitelist on **${chosenStation.stationName}** for ${playerNames.length} players...`)
                     .setColor('#FFA500'),
             ],
             components: [],
         });
 
-        const playerNames = players.map(name => name.replace(/,/g, ''));
         const results = await setWhitelist(chosenId, chosenStation.stationName, playerNames);
+
+        client.tournament.whitelists.set(chosenId, {
+            stationId: chosenId,
+            stationName: chosenStation.stationName,
+            playerNames,
+            whitelistedAt: Date.now(),
+        });
 
         const successCount = results.filter(r => r.success).length;
         const failCount = results.filter(r => !r.success).length;
-
-        client.tournament.setWhitelisted(chosenId, chosenStation.stationName, playerNames);
 
         const resultEmbed = new EmbedBuilder()
             .setTitle(successCount === results.length ? '✅ Whitelist Applied' : '⚠️ Whitelist Partial')
             .setColor(successCount === results.length ? '#00ff00' : '#ff9900')
             .addFields(
                 { name: 'Station', value: `\`${chosenStation.stationName}\``, inline: true },
-                { name: 'Players Whitelisted', value: `${players.length}`, inline: true },
-                { name: 'Role', value: `${role.name}`, inline: true },
-                { name: 'Arenas Updated', value: `${successCount}/4`, inline: true },
+                { name: 'Players', value: `${playerNames.length}`, inline: true },
+                { name: 'Arenas', value: `${successCount}/4`, inline: true },
                 ...(failCount > 0 ? [{ name: 'Failed', value: `${failCount}`, inline: true }] : []),
             )
             .setTimestamp();
