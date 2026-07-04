@@ -8,7 +8,7 @@ import {
     ComponentType,
 } from 'discord.js';
 import { isStaff } from '../services/StaffService';
-import { fetchStations, setWhitelist, fetchUsersByRole } from '../services/OrionDriftApi';
+import { fetchStations, fetchRoles, fetchUsersByRole, setWhitelist, FleetRole } from '../services/OrionDriftApi';
 import { TournamentClient } from '../index';
 
 export const data = new SlashCommandBuilder()
@@ -16,9 +16,103 @@ export const data = new SlashCommandBuilder()
     .setDescription('Whitelist tournament players on arenas')
     .addStringOption(option =>
         option.setName('players')
-            .setDescription('Comma-separated player names (leave empty to use the configured tournament role)')
+            .setDescription('Comma-separated player names (skip to pick a role from the dashboard)')
             .setRequired(false)
     );
+
+async function pickRole(interaction: ChatInputCommandInteraction, fleetId: string): Promise<{ roleId: string; roleName: string } | null> {
+    const roles = await fetchRoles(fleetId);
+    if (roles.length === 0) {
+        await interaction.editReply('❌ No roles found on this fleet.');
+        return null;
+    }
+
+    const options = roles.slice(0, 25).map(r => ({
+        label: r.roleName,
+        description: `${r.userCount} player(s)`,
+        value: r.roleId,
+    }));
+
+    const row = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+            .setCustomId('role_select')
+            .setPlaceholder('Choose a dashboard role...')
+            .addOptions(options)
+    );
+
+    const embed = new EmbedBuilder()
+        .setTitle('🎯 Select Dashboard Role')
+        .setDescription('Choose which Orion Drift dashboard role to whitelist.')
+        .setColor('#5865F2')
+        .setFooter({ text: `${roles.length} roles available` })
+        .setTimestamp();
+
+    await interaction.editReply({ embeds: [embed], components: [row] });
+
+    try {
+        const select = await interaction.channel!.awaitMessageComponent({
+            componentType: ComponentType.StringSelect,
+            filter: (i: StringSelectMenuInteraction) =>
+                i.customId === 'role_select' && i.user.id === interaction.user.id,
+            time: 60_000,
+        }) as StringSelectMenuInteraction;
+
+        await select.deferUpdate();
+        const picked = roles.find(r => r.roleId === select.values[0])!;
+        return { roleId: picked.roleId, roleName: picked.roleName };
+    } catch {
+        await interaction.editReply({ components: [] });
+        return null;
+    }
+}
+
+async function pickStation(interaction: ChatInputCommandInteraction, label: string): Promise<{ stationId: string; stationName: string } | null> {
+    const stations = await fetchStations();
+    const strikeStations = stations.filter(s => s.fleetName === 'Strike');
+
+    if (strikeStations.length === 0) {
+        await interaction.editReply('❌ No online Strike stations found.');
+        return null;
+    }
+
+    const options = strikeStations.slice(0, 25).map(s => ({
+        label: s.stationName,
+        description: `${s.region} • ${s.playerCount} players`,
+        value: s.stationId,
+    }));
+
+    const row = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+            .setCustomId('station_select')
+            .setPlaceholder('Choose a station...')
+            .addOptions(options)
+    );
+
+    const embed = new EmbedBuilder()
+        .setTitle('🎯 Select Station')
+        .setDescription(`${label}\n\nNow choose a station to whitelist on all 4 ranked arenas.`)
+        .setColor('#5865F2')
+        .setFooter({ text: `${strikeStations.length} Strike stations online` })
+        .setTimestamp();
+
+    await interaction.editReply({ embeds: [embed], components: [row] });
+
+    try {
+        const select = await interaction.channel!.awaitMessageComponent({
+            componentType: ComponentType.StringSelect,
+            filter: (i: StringSelectMenuInteraction) =>
+                i.customId === 'station_select' && i.user.id === interaction.user.id,
+            time: 60_000,
+        }) as StringSelectMenuInteraction;
+
+        await select.deferUpdate();
+        const picked = strikeStations.find(s => s.stationId === select.values[0])!;
+        return { stationId: picked.stationId, stationName: picked.stationName };
+    } catch {
+        await interaction.editReply({ components: [] });
+        return null;
+    }
+}
 
 export async function execute(interaction: ChatInputCommandInteraction): Promise<void> {
     const client = interaction.client as TournamentClient;
@@ -51,24 +145,28 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
         }
     } else {
         const fleetId = process.env.TOURNAMENT_FLEET_ID;
-        const roleId = process.env.TOURNAMENT_ROLE_ID;
-
-        if (!fleetId || !roleId) {
-            await interaction.editReply('❌ TOURNAMENT_FLEET_ID and TOURNAMENT_ROLE_ID must be set in .env to fetch players by role. Alternatively, provide player names directly with `/whitelist players:name1,name2`.');
+        if (!fleetId) {
+            await interaction.editReply('❌ TOURNAMENT_FLEET_ID must be set in .env to fetch dashboard roles.');
             return;
         }
 
-        try {
-            const users = await fetchUsersByRole(fleetId, roleId);
-            playerNames = users.map(u => u.username);
-            sourceLabel = `Tournament Role: **${playerNames.length} players**`;
+        const picked = await pickRole(interaction, fleetId);
+        if (!picked) return;
 
-            if (playerNames.length === 0) {
-                await interaction.editReply('❌ No players found with the configured tournament role on the Orion Drift dashboard.');
-                return;
-            }
-        } catch (err: any) {
-            await interaction.editReply(`❌ Failed to fetch players from Orion Drift: ${err?.message ?? err}`);
+        const roles = await fetchRoles(fleetId);
+        const matched = roles.find(r => r.roleId === picked.roleId);
+
+        if (matched && matched.users.length > 0) {
+            playerNames = matched.users.map(u => u.username);
+        } else {
+            const users = await fetchUsersByRole(fleetId, picked.roleId);
+            playerNames = users.map(u => u.username);
+        }
+
+        sourceLabel = `Role: **${picked.roleName}** (${playerNames.length} players)`;
+
+        if (playerNames.length === 0) {
+            await interaction.editReply(`❌ No players found with the role "${picked.roleName}".`);
             return;
         }
     }
@@ -78,81 +176,41 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
         return;
     }
 
-    const stations = await fetchStations();
-    const strikeStations = stations.filter(s => s.fleetName === 'Strike');
+    const station = await pickStation(interaction, sourceLabel);
+    if (!station) return;
 
-    if (strikeStations.length === 0) {
-        await interaction.editReply('❌ No online Strike stations found.');
-        return;
-    }
+    await interaction.editReply({
+        embeds: [
+            new EmbedBuilder()
+                .setTitle('⏳ Whitelisting...')
+                .setDescription(`Setting whitelist on **${station.stationName}** for ${playerNames.length} players...`)
+                .setColor('#FFA500'),
+        ],
+        components: [],
+    });
 
-    const options = strikeStations.slice(0, 25).map(s => ({
-        label: s.stationName,
-        description: `${s.region} • ${s.playerCount} players`,
-        value: s.stationId,
-    }));
+    const results = await setWhitelist(station.stationId, station.stationName, playerNames);
 
-    const row = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
-        new StringSelectMenuBuilder()
-            .setCustomId('whitelist_station_select')
-            .setPlaceholder('Choose a station...')
-            .addOptions(options)
-    );
+    client.tournament.whitelists.set(station.stationId, {
+        stationId: station.stationId,
+        stationName: station.stationName,
+        playerNames,
+        whitelistedAt: Date.now(),
+    });
 
-    const embed = new EmbedBuilder()
-        .setTitle('🎯 Whitelist Tournament Players')
-        .setDescription(`${sourceLabel}\n\nSelect a station to whitelist on all 4 ranked arenas.`)
-        .setColor('#5865F2')
-        .setFooter({ text: `${strikeStations.length} Strike stations online` })
+    const successCount = results.filter(r => r.success).length;
+    const failCount = results.filter(r => !r.success).length;
+
+    const resultEmbed = new EmbedBuilder()
+        .setTitle(successCount === results.length ? '✅ Whitelist Applied' : '⚠️ Whitelist Partial')
+        .setColor(successCount === results.length ? '#00ff00' : '#ff9900')
+        .addFields(
+            { name: 'Station', value: `\`${station.stationName}\``, inline: true },
+            { name: 'Source', value: sourceLabel, inline: true },
+            { name: 'Arenas', value: `${successCount}/4`, inline: true },
+            ...(failCount > 0 ? [{ name: 'Failed', value: `${failCount}`, inline: true }] : []),
+        )
         .setTimestamp();
 
-    const reply = await interaction.editReply({ embeds: [embed], components: [row] });
-
-    try {
-        const selectInteraction = await reply.awaitMessageComponent({
-            componentType: ComponentType.StringSelect,
-            filter: (i: StringSelectMenuInteraction) => i.user.id === interaction.user.id,
-            time: 60_000,
-        }) as StringSelectMenuInteraction;
-
-        const chosenId = selectInteraction.values[0];
-        const chosenStation = strikeStations.find(s => s.stationId === chosenId)!;
-
-        await selectInteraction.update({
-            embeds: [
-                new EmbedBuilder()
-                    .setTitle('⏳ Whitelisting...')
-                    .setDescription(`Setting whitelist on **${chosenStation.stationName}** for ${playerNames.length} players...`)
-                    .setColor('#FFA500'),
-            ],
-            components: [],
-        });
-
-        const results = await setWhitelist(chosenId, chosenStation.stationName, playerNames);
-
-        client.tournament.whitelists.set(chosenId, {
-            stationId: chosenId,
-            stationName: chosenStation.stationName,
-            playerNames,
-            whitelistedAt: Date.now(),
-        });
-
-        const successCount = results.filter(r => r.success).length;
-        const failCount = results.filter(r => !r.success).length;
-
-        const resultEmbed = new EmbedBuilder()
-            .setTitle(successCount === results.length ? '✅ Whitelist Applied' : '⚠️ Whitelist Partial')
-            .setColor(successCount === results.length ? '#00ff00' : '#ff9900')
-            .addFields(
-                { name: 'Station', value: `\`${chosenStation.stationName}\``, inline: true },
-                { name: 'Players', value: `${playerNames.length}`, inline: true },
-                { name: 'Arenas', value: `${successCount}/4`, inline: true },
-                ...(failCount > 0 ? [{ name: 'Failed', value: `${failCount}`, inline: true }] : []),
-            )
-            .setTimestamp();
-
-        await interaction.editReply({ embeds: [resultEmbed], components: [] });
-    } catch {
-        await interaction.editReply({ components: [] });
-    }
+    await interaction.editReply({ embeds: [resultEmbed], components: [] });
 }

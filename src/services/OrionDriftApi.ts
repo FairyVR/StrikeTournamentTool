@@ -79,10 +79,50 @@ export async function fetchStations(): Promise<StationInfo[]> {
         .sort((a: StationInfo, b: StationInfo) => b.playerCount - a.playerCount);
 }
 
+export interface FleetRole {
+    roleId: string;
+    roleName: string;
+    userCount: number;
+    users: RoleUser[];
+}
+
 export interface RoleUser {
     username: string;
     userId?: string;
     roles?: string[];
+}
+
+export async function fetchRoles(fleetId: string): Promise<FleetRole[]> {
+    if (!isConfigured()) {
+        console.log('[OrionDriftApi] [MOCK] Returning mock roles');
+        return [
+            { roleId: 'role-tournament', roleName: 'Tournament Players', userCount: 8, users: [] },
+            { roleId: 'role-staff', roleName: 'Staff', userCount: 3, users: [] },
+            { roleId: 'role-vip', roleName: 'VIP', userCount: 5, users: [] },
+        ];
+    }
+
+    const url = `${API_BASE.replace('/v2', '/v1')}/fleets/${fleetId}/roles`;
+    const response = await makeRequest(url, {
+        headers: { 'x-api-key': API_KEY },
+    });
+
+    if (!response.ok) {
+        throw new Error(`Orion Drift API error ${response.status}: ${await response.text()}`);
+    }
+
+    const data = await response.json();
+    const roles = Array.isArray(data) ? data : data.items ?? data.roles ?? data.data ?? [];
+
+    return roles.map((r: any) => ({
+        roleId: r.role_id ?? r.id ?? '',
+        roleName: r.role_name ?? r.name ?? r.display_name ?? 'Unknown Role',
+        userCount: r.users ? (Array.isArray(r.users) ? r.users.length : Number(r.user_count ?? 0)) : 0,
+        users: Array.isArray(r.users) ? r.users.map((u: any) => ({
+            username: u.username ?? u.name ?? u.display_name ?? u.meta_name ?? '',
+            userId: u.user_id ?? u.id,
+        })).filter((u: RoleUser) => u.username) : [],
+    })).filter((r: FleetRole) => r.roleId);
 }
 
 export async function fetchUsersByRole(fleetId: string, roleId: string): Promise<RoleUser[]> {
