@@ -8,17 +8,8 @@ import {
     ComponentType,
 } from 'discord.js';
 import { isStaff } from '../services/StaffService';
-import { fetchStations, fetchRoles, fetchUsersByRole, setWhitelist, FleetRole } from '../services/OrionDriftApi';
+import { fetchStations, fetchRoles, fetchUsersByRole, setWhitelist, ALL_ARENAS } from '../services/OrionDriftApi';
 import { TournamentClient } from '../index';
-
-export const data = new SlashCommandBuilder()
-    .setName('whitelist')
-    .setDescription('Whitelist tournament players on arenas')
-    .addStringOption(option =>
-        option.setName('players')
-            .setDescription('Comma-separated player names (skip to pick a role from the dashboard)')
-            .setRequired(false)
-    );
 
 async function pickRole(interaction: ChatInputCommandInteraction, fleetId: string): Promise<{ roleId: string; roleName: string } | null> {
     const roles = await fetchRoles(fleetId);
@@ -114,6 +105,56 @@ async function pickStation(interaction: ChatInputCommandInteraction, label: stri
     }
 }
 
+async function pickArenas(interaction: ChatInputCommandInteraction, label: string): Promise<string[] | null> {
+    const options = ALL_ARENAS.map(a => ({
+        label: a.display,
+        description: a.group,
+        value: a.key,
+    }));
+
+    const row = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+            .setCustomId('arena_select')
+            .setPlaceholder('Select arenas...')
+            .setMinValues(1)
+            .setMaxValues(ALL_ARENAS.length)
+            .addOptions(options)
+    );
+
+    const embed = new EmbedBuilder()
+        .setTitle('🎯 Select Arenas')
+        .setDescription(`${label}\n\nChoose which arenas to whitelist (select multiple, or choose them all).`)
+        .setColor('#5865F2')
+        .setFooter({ text: `${ALL_ARENAS.length} arenas available` })
+        .setTimestamp();
+
+    await interaction.editReply({ embeds: [embed], components: [row] });
+
+    try {
+        const select = await interaction.channel!.awaitMessageComponent({
+            componentType: ComponentType.StringSelect,
+            filter: (i: StringSelectMenuInteraction) =>
+                i.customId === 'arena_select' && i.user.id === interaction.user.id,
+            time: 60_000,
+        }) as StringSelectMenuInteraction;
+
+        await select.deferUpdate();
+        return select.values;
+    } catch {
+        await interaction.editReply({ components: [] });
+        return null;
+    }
+}
+
+export const data = new SlashCommandBuilder()
+    .setName('whitelist')
+    .setDescription('Whitelist tournament players on arenas')
+    .addStringOption(option =>
+        option.setName('players')
+            .setDescription('Comma-separated player names (skip to pick a role from the dashboard)')
+            .setRequired(false)
+    );
+
 export async function execute(interaction: ChatInputCommandInteraction): Promise<void> {
     const client = interaction.client as TournamentClient;
     const member = interaction.guild?.members.cache.get(interaction.user.id);
@@ -179,17 +220,20 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
     const station = await pickStation(interaction, sourceLabel);
     if (!station) return;
 
+    const arenaKeys = await pickArenas(interaction, `${sourceLabel}\nStation: **${station.stationName}**`);
+    if (!arenaKeys) return;
+
     await interaction.editReply({
         embeds: [
             new EmbedBuilder()
                 .setTitle('⏳ Whitelisting...')
-                .setDescription(`Setting whitelist on **${station.stationName}** for ${playerNames.length} players...`)
+                .setDescription(`Setting whitelist on **${station.stationName}** (${arenaKeys.length} arenas) for ${playerNames.length} players...`)
                 .setColor('#FFA500'),
         ],
         components: [],
     });
 
-    const results = await setWhitelist(station.stationId, station.stationName, playerNames);
+    const results = await setWhitelist(station.stationId, station.stationName, playerNames, arenaKeys);
 
     client.tournament.whitelists.set(station.stationId, {
         stationId: station.stationId,
@@ -206,8 +250,8 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
         .setColor(successCount === results.length ? '#00ff00' : '#ff9900')
         .addFields(
             { name: 'Station', value: `\`${station.stationName}\``, inline: true },
+            { name: 'Arenas', value: `${successCount}/${arenaKeys.length}`, inline: true },
             { name: 'Source', value: sourceLabel, inline: true },
-            { name: 'Arenas', value: `${successCount}/4`, inline: true },
             ...(failCount > 0 ? [{ name: 'Failed', value: `${failCount}`, inline: true }] : []),
         )
         .setTimestamp();

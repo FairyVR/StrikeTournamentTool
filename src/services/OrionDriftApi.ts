@@ -17,17 +17,35 @@ export interface WhitelistResult {
     error?: string;
 }
 
-const ARENA_KEYS = ['0800_full_4', '0800_full_3', '0800_full_1', '0800_full_2'];
+export const ALL_ARENA_KEYS = [
+    '0800_full_4', '0800_full_2',
+    '1200_full_weekly_race',
+    '0800_full_3',
+    '1200_full_4', '1200_full_2', '0800_full_1', '1200_full_3',
+    'fieldhouse_03', 'fieldhouse_04', 'fieldhouse_05', 'fieldhouse_06',
+];
 
-const ARENA_DISPLAY: Record<string, string> = {
-    '0800_full_4': 'Farthest Back Left Arena',
-    '0800_full_3': 'Second Back Left Arena',
-    '0800_full_1': 'Second Back Right Arena',
-    '0800_full_2': 'Farthest Back Right Arena',
-};
+export const ALL_ARENAS: { key: string; display: string; group: string }[] = [
+    { key: '0800_full_4', display: 'Farthest Back Left Arena', group: 'Strike Ranked' },
+    { key: '0800_full_2', display: 'Farthest Back Right Arena', group: 'Strike Ranked' },
+    { key: '1200_full_weekly_race', display: '1st 1v1 Arena', group: 'Strike Ranked' },
+    { key: '0800_full_3', display: '2nd 1v1 Arena', group: 'Strike Ranked' },
+    { key: '1200_full_4', display: 'First 3v3 Arena', group: 'Strike Ranked' },
+    { key: '1200_full_2', display: 'First 2v2 Arena', group: 'Strike Ranked' },
+    { key: '0800_full_1', display: 'Third 2v2 Arena', group: 'Strike Ranked' },
+    { key: '1200_full_3', display: 'Second 2v2 Arena', group: 'Strike Ranked' },
+    { key: 'fieldhouse_03', display: 'Fieldhouse — First on the Right', group: 'Fieldhouse' },
+    { key: 'fieldhouse_04', display: 'Fieldhouse — First on the Left', group: 'Fieldhouse' },
+    { key: 'fieldhouse_05', display: 'Fieldhouse — Back Right', group: 'Fieldhouse' },
+    { key: 'fieldhouse_06', display: 'Fieldhouse — Back Left', group: 'Fieldhouse' },
+];
+
+const ARENA_DISPLAY: Record<string, string> = {};
+for (const a of ALL_ARENAS) {
+    ARENA_DISPLAY[a.key] = a.display;
+}
 
 const TOURNAMENT_FLEET_ID = process.env.TOURNAMENT_FLEET_ID || '';
-const TOURNAMENT_ROLE_ID = process.env.TOURNAMENT_ROLE_ID || '';
 
 function isConfigured(): boolean {
     return !!API_KEY && API_KEY !== 'your_api_key_here';
@@ -159,13 +177,14 @@ export async function fetchUsersByRole(fleetId: string, roleId: string): Promise
 export async function setWhitelist(
     stationId: string,
     stationName: string,
-    playerNames: string[]
+    playerNames: string[],
+    arenaKeys: string[] = ALL_ARENA_KEYS,
 ): Promise<WhitelistResult[]> {
     const results: WhitelistResult[] = [];
 
     if (!isConfigured()) {
-        console.log(`[OrionDriftApi] [MOCK] Setting whitelist on ${stationName} for ${playerNames.length} players`);
-        return ARENA_KEYS.map(arenaKey => ({
+        console.log(`[OrionDriftApi] [MOCK] Setting whitelist on ${stationName} for ${playerNames.length} players, ${arenaKeys.length} arenas`);
+        return arenaKeys.map(arenaKey => ({
             stationName,
             arenaKey,
             success: true,
@@ -174,7 +193,7 @@ export async function setWhitelist(
 
     const configUrl = `${API_BASE}/stations/${stationId}/config?include_fleet_config=true&include_event_config=false`;
 
-    for (const arenaKey of ARENA_KEYS) {
+    for (const arenaKey of arenaKeys) {
         const playerList = playerNames.join(',');
         const prefix = 'This,Arena,Is,Reserved,For,Tournament,Play,⁣,';
 
@@ -212,12 +231,16 @@ export async function setWhitelist(
     return results;
 }
 
-export async function clearWhitelist(stationId: string, stationName: string): Promise<WhitelistResult[]> {
+export async function clearWhitelist(
+    stationId: string,
+    stationName: string,
+    arenaKeys: string[] = ALL_ARENA_KEYS,
+): Promise<WhitelistResult[]> {
     const results: WhitelistResult[] = [];
 
     if (!isConfigured()) {
-        console.log(`[OrionDriftApi] [MOCK] Clearing whitelist on ${stationName}`);
-        return ARENA_KEYS.map(arenaKey => ({
+        console.log(`[OrionDriftApi] [MOCK] Clearing whitelist on ${stationName}, ${arenaKeys.length} arenas`);
+        return arenaKeys.map(arenaKey => ({
             stationName,
             arenaKey,
             success: true,
@@ -226,7 +249,7 @@ export async function clearWhitelist(stationId: string, stationName: string): Pr
 
     const configUrl = `${API_BASE}/stations/${stationId}/config?include_fleet_config=true&include_event_config=false`;
 
-    for (const arenaKey of ARENA_KEYS) {
+    for (const arenaKey of arenaKeys) {
         const payload: Record<string, string> = {
             [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.buseteam0whitelist`]: 'false',
             [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.buseteam1whitelist`]: 'false',
@@ -271,12 +294,16 @@ export interface ArenaWhitelistInfo {
     team1Players: string[];
 }
 
-export async function verifyWhitelist(stationId: string, stationName: string): Promise<ArenaWhitelistInfo[]> {
+export async function verifyWhitelist(
+    stationId: string,
+    stationName: string,
+    arenaKeys: string[] = ALL_ARENA_KEYS,
+): Promise<ArenaWhitelistInfo[]> {
     if (!isConfigured()) {
         const mockPlayers = ['Player1', 'Player2', 'Player3'];
-        return ARENA_KEYS.map(key => ({
+        return arenaKeys.map(key => ({
             arenaKey: key,
-            displayName: ARENA_DISPLAY[key],
+            displayName: ARENA_DISPLAY[key] ?? key,
             whitelistEnabled: true,
             team0Players: mockPlayers,
             team1Players: mockPlayers,
@@ -297,7 +324,7 @@ export async function verifyWhitelist(stationId: string, stationName: string): P
         const config = await response.json() as Record<string, any>;
         const results: ArenaWhitelistInfo[] = [];
 
-        for (const arenaKey of ARENA_KEYS) {
+        for (const arenaKey of arenaKeys) {
             const prefix = `loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.`;
             const enabled0 = config[`${prefix}buseteam0whitelist`];
             const enabled1 = config[`${prefix}buseteam1whitelist`];
@@ -312,7 +339,7 @@ export async function verifyWhitelist(stationId: string, stationName: string): P
 
             results.push({
                 arenaKey,
-                displayName: ARENA_DISPLAY[arenaKey],
+                displayName: ARENA_DISPLAY[arenaKey] ?? arenaKey,
                 whitelistEnabled,
                 team0Players: parsePlayers(raw0),
                 team1Players: parsePlayers(raw1),
@@ -331,7 +358,7 @@ export async function clearAllWhitelists(): Promise<{ stationName: string; resul
         console.log('[OrionDriftApi] [MOCK] Clearing all whitelists');
         return getMockStations().map(s => ({
             stationName: s.stationName,
-            results: ARENA_KEYS.map(key => ({ stationName: s.stationName, arenaKey: key, success: true })),
+            results: ALL_ARENA_KEYS.map(key => ({ stationName: s.stationName, arenaKey: key, success: true })),
         }));
     }
 
