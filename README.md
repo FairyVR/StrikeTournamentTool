@@ -31,9 +31,7 @@ Copy `.env.example` to `.env` and fill in:
 | `GUILD_ID` | Yes | Discord server ID for guild-specific command registration |
 | `ORION_DRIFT_API_KEY` | Yes | Orion Drift API key (used in `x-api-key` header) |
 | `TOURNAMENT_FLEET_ID` | Yes | Fleet ID from dashboard URL: `https://dashboard.oriondrift.net/fleets/{FLEET_ID}/roles/players` |
-| `TOURNAMENT_STAFF_ROLE_ID` | No | Discord role that can run all commands |
-| `TOURNAMENT_ADMIN_ROLE_ID` | No | Discord role for admin-level access |
-| `ADMIN_IDS` | No | Comma-separated Discord user IDs that bypass role checks |
+| `ADMIN_IDS` | No | Comma-separated Discord user ID(s) that bypass role checks |
 
 ### Install & Run
 
@@ -153,3 +151,12 @@ src/
 ```
 
 The bot follows the same patterns as the StrikeRanked bot: discord.js v14, TypeScript, common command structure with `data` + `execute` exports, and API calls via `fetch` with `x-api-key` authentication.
+
+## Staff Access
+
+Staff access is controlled by hardcoded Discord role IDs in `src/services/StaffService.ts`:
+
+- `1480264449481904128`
+- `1517783482288443494`
+
+Members with either role can run all commands. The `ADMIN_IDS` env var provides a bypass for specific user IDs.
