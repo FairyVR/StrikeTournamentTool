@@ -66,6 +66,12 @@ async function makeRequest(url: string, options: RequestInit = {}): Promise<Resp
     }
 }
 
+const US_EAST_REGIONS = ['us-east-1', 'us-east-2'];
+
+export function isUSEast(station: StationInfo): boolean {
+    return US_EAST_REGIONS.includes(station.region);
+}
+
 export async function fetchStations(): Promise<StationInfo[]> {
     if (!isConfigured()) {
         console.log('[OrionDriftApi] [MOCK] Returning mock stations');
@@ -363,7 +369,7 @@ export async function clearAllWhitelists(): Promise<{ stationName: string; resul
     }
 
     const stations = await fetchStations();
-    const strikeStations = stations.filter(s => s.fleetName === 'Strike');
+    const strikeStations = stations.filter(s => s.fleetName === 'Strike').filter(isUSEast);
     const allResults: { stationName: string; results: WhitelistResult[] }[] = [];
 
     for (const station of strikeStations) {

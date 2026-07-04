@@ -8,7 +8,7 @@ import {
     ComponentType,
 } from 'discord.js';
 import { isStaff } from '../services/StaffService';
-import { fetchStations, verifyWhitelist } from '../services/OrionDriftApi';
+import { fetchStations, verifyWhitelist, isUSEast } from '../services/OrionDriftApi';
 
 export const data = new SlashCommandBuilder()
     .setName('verify')
@@ -26,10 +26,10 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
     await interaction.deferReply({ ephemeral: true });
 
     const stations = await fetchStations();
-    const strikeStations = stations.filter(s => s.fleetName === 'Strike');
+    const strikeStations = stations.filter(s => s.fleetName === 'Strike').filter(isUSEast);
 
     if (strikeStations.length === 0) {
-        await interaction.editReply('❌ No online Strike stations found.');
+        await interaction.editReply('❌ No online US East Strike stations found.');
         return;
     }
 

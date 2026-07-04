@@ -8,7 +8,7 @@ import {
     ComponentType,
 } from 'discord.js';
 import { isStaff } from '../services/StaffService';
-import { fetchStations, fetchRoles, fetchUsersByRole, setWhitelist, ALL_ARENAS } from '../services/OrionDriftApi';
+import { fetchStations, fetchRoles, fetchUsersByRole, setWhitelist, ALL_ARENAS, isUSEast } from '../services/OrionDriftApi';
 import { TournamentClient } from '../index';
 
 async function pickRole(interaction: ChatInputCommandInteraction, fleetId: string): Promise<{ roleId: string; roleName: string } | null> {
@@ -59,10 +59,10 @@ async function pickRole(interaction: ChatInputCommandInteraction, fleetId: strin
 
 async function pickStation(interaction: ChatInputCommandInteraction, label: string): Promise<{ stationId: string; stationName: string } | null> {
     const stations = await fetchStations();
-    const strikeStations = stations.filter(s => s.fleetName === 'Strike');
+    const strikeStations = stations.filter(s => s.fleetName === 'Strike').filter(isUSEast);
 
     if (strikeStations.length === 0) {
-        await interaction.editReply('❌ No online Strike stations found.');
+        await interaction.editReply('❌ No online US East Strike stations found.');
         return null;
     }
 
@@ -83,7 +83,7 @@ async function pickStation(interaction: ChatInputCommandInteraction, label: stri
         .setTitle('🎯 Select Station')
         .setDescription(`${label}\n\nNow choose a station to whitelist on all 4 ranked arenas.`)
         .setColor('#5865F2')
-        .setFooter({ text: `${strikeStations.length} Strike stations online` })
+        .setFooter({ text: `${strikeStations.length} US East stations online` })
         .setTimestamp();
 
     await interaction.editReply({ embeds: [embed], components: [row] });
