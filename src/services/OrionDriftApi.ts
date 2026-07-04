@@ -1,0 +1,192 @@
+const API_KEY = process.env.ORION_DRIFT_API_KEY || '';
+const API_BASE = 'https://api.oriondrift.net/v2';
+
+export interface StationInfo {
+    stationId: string;
+    stationName: string;
+    region: string;
+    playerCount: number;
+    online: boolean;
+    fleetName: string;
+}
+
+export interface WhitelistResult {
+    stationName: string;
+    arenaKey: string;
+    success: boolean;
+    error?: string;
+}
+
+const ARENA_KEYS = ['0800_full_4', '0800_full_3', '0800_full_1', '0800_full_2'];
+
+const ARENA_DISPLAY: Record<string, string> = {
+    '0800_full_4': 'Farthest Back Left Arena',
+    '0800_full_3': 'Second Back Left Arena',
+    '0800_full_1': 'Second Back Right Arena',
+    '0800_full_2': 'Farthest Back Right Arena',
+};
+
+function isConfigured(): boolean {
+    return !!API_KEY && API_KEY !== 'your_api_key_here';
+}
+
+async function makeRequest(url: string, options: RequestInit = {}): Promise<Response> {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10000);
+
+    try {
+        const response = await fetch(url, {
+            ...options,
+            signal: controller.signal,
+        });
+        return response;
+    } finally {
+        clearTimeout(timeoutId);
+    }
+}
+
+export async function fetchStations(): Promise<StationInfo[]> {
+    if (!isConfigured()) {
+        console.log('[OrionDriftApi] [MOCK] Returning mock stations');
+        return getMockStations();
+    }
+
+    const url = `${API_BASE}/stations?page_size=500`;
+    const response = await makeRequest(url, {
+        headers: { 'x-api-key': API_KEY },
+    });
+
+    if (!response.ok) {
+        throw new Error(`Orion Drift API error ${response.status}: ${await response.text()}`);
+    }
+
+    const data = await response.json() as { items?: any[] };
+    if (!data.items) return [];
+
+    return data.items
+        .filter((s: any) => s.online && !s.disabled)
+        .map((s: any) => ({
+            stationId: s.station_id,
+            stationName: s.station_name,
+            region: s.region,
+            playerCount: s.player_count ?? 0,
+            online: s.online,
+            fleetName: s.fleet_name,
+        }))
+        .sort((a: StationInfo, b: StationInfo) => b.playerCount - a.playerCount);
+}
+
+export async function setWhitelist(
+    stationId: string,
+    stationName: string,
+    playerNames: string[]
+): Promise<WhitelistResult[]> {
+    const results: WhitelistResult[] = [];
+
+    if (!isConfigured()) {
+        console.log(`[OrionDriftApi] [MOCK] Setting whitelist on ${stationName} for ${playerNames.length} players`);
+        return ARENA_KEYS.map(arenaKey => ({
+            stationName,
+            arenaKey,
+            success: true,
+        }));
+    }
+
+    const configUrl = `${API_BASE}/stations/${stationId}/config?include_fleet_config=true&include_event_config=false`;
+
+    for (const arenaKey of ARENA_KEYS) {
+        const playerList = playerNames.join(',');
+        const prefix = 'This,Arena,Is,Reserved,For,Tournament,Play,⁣,';
+
+        const payload: Record<string, string> = {
+            [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.buseteam0whitelist`]: 'true',
+            [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.buseteam1whitelist`]: 'true',
+            [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.team0whitelist`]: prefix + playerList,
+            [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.team1whitelist`]: prefix + playerList,
+        };
+
+        try {
+            const response = await makeRequest(configUrl, {
+                method: 'POST',
+                headers: {
+                    'x-api-key': API_KEY,
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify(payload),
+            });
+
+            if (!response.ok) {
+                const errText = await response.text();
+                console.error(`[OrionDriftApi] Failed to whitelist ${stationName}/${arenaKey}: ${response.status} ${errText}`);
+                results.push({ stationName, arenaKey, success: false, error: `HTTP ${response.status}` });
+            } else {
+                console.log(`[OrionDriftApi] Whitelisted ${stationName}/${arenaKey} for ${playerNames.length} players`);
+                results.push({ stationName, arenaKey, success: true });
+            }
+        } catch (err: any) {
+            console.error(`[OrionDriftApi] Error whitelisting ${stationName}/${arenaKey}:`, err);
+            results.push({ stationName, arenaKey, success: false, error: err?.message ?? 'Unknown error' });
+        }
+    }
+
+    return results;
+}
+
+export async function clearWhitelist(stationId: string, stationName: string): Promise<WhitelistResult[]> {
+    const results: WhitelistResult[] = [];
+
+    if (!isConfigured()) {
+        console.log(`[OrionDriftApi] [MOCK] Clearing whitelist on ${stationName}`);
+        return ARENA_KEYS.map(arenaKey => ({
+            stationName,
+            arenaKey,
+            success: true,
+        }));
+    }
+
+    const configUrl = `${API_BASE}/stations/${stationId}/config?include_fleet_config=true&include_event_config=false`;
+
+    for (const arenaKey of ARENA_KEYS) {
+        const payload: Record<string, string> = {
+            [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.buseteam0whitelist`]: 'false',
+            [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.buseteam1whitelist`]: 'false',
+            [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.team0whitelist`]: '',
+            [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.team1whitelist`]: '',
+            [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.busebestof`]: 'false',
+            [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.roundspermatch`]: '1',
+            [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.timebetweenrounds`]: '10',
+        };
+
+        try {
+            const response = await makeRequest(configUrl, {
+                method: 'POST',
+                headers: {
+                    'x-api-key': API_KEY,
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify(payload),
+            });
+
+            if (!response.ok) {
+                const errText = await response.text();
+                console.error(`[OrionDriftApi] Failed to clear ${stationName}/${arenaKey}: ${response.status} ${errText}`);
+                results.push({ stationName, arenaKey, success: false, error: `HTTP ${response.status}` });
+            } else {
+                results.push({ stationName, arenaKey, success: true });
+            }
+        } catch (err: any) {
+            console.error(`[OrionDriftApi] Error clearing ${stationName}/${arenaKey}:`, err);
+            results.push({ stationName, arenaKey, success: false, error: err?.message ?? 'Unknown error' });
+        }
+    }
+
+    return results;
+}
+
+function getMockStations(): StationInfo[] {
+    return [
+        { stationId: 'mock-001', stationName: 'FieldHouse US East 1', region: 'us-east-1', playerCount: 42, online: true, fleetName: 'Strike' },
+        { stationId: 'mock-002', stationName: 'FieldHouse US East 2', region: 'us-east-2', playerCount: 38, online: true, fleetName: 'Strike' },
+        { stationId: 'mock-003', stationName: 'FieldHouse US West 1', region: 'us-west-2', playerCount: 25, online: true, fleetName: 'Strike' },
+    ];
+}
