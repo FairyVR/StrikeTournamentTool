@@ -6,23 +6,17 @@ import {
     StringSelectMenuBuilder,
     StringSelectMenuInteraction,
     ComponentType,
-    Role,
 } from 'discord.js';
 import { isStaff } from '../services/StaffService';
-import { fetchStations, setWhitelist } from '../services/OrionDriftApi';
+import { fetchStations, setWhitelist, fetchUsersByRole } from '../services/OrionDriftApi';
 import { TournamentClient } from '../index';
 
 export const data = new SlashCommandBuilder()
     .setName('whitelist')
-    .setDescription('Whitelist players on tournament arenas')
-    .addRoleOption(option =>
-        option.setName('role')
-            .setDescription('Role whose members to whitelist (optional if using /players)')
-            .setRequired(false)
-    )
+    .setDescription('Whitelist tournament players on arenas')
     .addStringOption(option =>
         option.setName('players')
-            .setDescription('Comma-separated player names (optional if using /role)')
+            .setDescription('Comma-separated player names (leave empty to use the configured tournament role)')
             .setRequired(false)
     );
 
@@ -36,57 +30,48 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
         return;
     }
 
-    const role = interaction.options.getRole('role', false) as Role | null;
-    const playersStr = interaction.options.getString('players', false);
-
-    if (!role && !playersStr) {
-        await interaction.reply({ content: '❌ You must provide either a role or a comma-separated list of player names.', ephemeral: true });
-        return;
-    }
-
-    if (role && playersStr) {
-        await interaction.reply({ content: '❌ Provide either a role OR player names, not both.', ephemeral: true });
-        return;
-    }
+    await interaction.deferReply({ ephemeral: true });
 
     let playerNames: string[] = [];
     let sourceLabel = '';
 
-    if (role) {
-        if (!interaction.guild) {
-            await interaction.reply({ content: '❌ This command can only be used in a server.', ephemeral: true });
-            return;
-        }
+    const playersStr = interaction.options.getString('players', false);
 
-        await interaction.deferReply({ ephemeral: true });
-
-        const membersWithRole = await interaction.guild.members.fetch();
-        playerNames = membersWithRole
-            .filter(m => m.roles.cache.has(role.id))
-            .map(m => m.displayName)
-            .filter(Boolean);
-        sourceLabel = `Role: **${role.name}**`;
-
-        if (playerNames.length === 0) {
-            await interaction.editReply('❌ No members found with that role.');
-            return;
-        }
-    } else {
-        await interaction.deferReply({ ephemeral: true });
-
-        playerNames = playersStr!
+    if (playersStr) {
+        playerNames = playersStr
             .split(',')
             .map(s => s.trim())
-            .filter(s => s.length > 0);
-        sourceLabel = `Custom: **${playerNames.length} players**`;
+            .filter(s => s.length > 0)
+            .map(n => n.replace(/,/g, ''));
+        sourceLabel = `Manual: **${playerNames.length} players**`;
 
         if (playerNames.length === 0) {
             await interaction.editReply('❌ No valid player names provided.');
             return;
         }
-    }
+    } else {
+        const fleetId = process.env.TOURNAMENT_FLEET_ID;
+        const roleId = process.env.TOURNAMENT_ROLE_ID;
 
-    playerNames = playerNames.map(n => n.replace(/,/g, ''));
+        if (!fleetId || !roleId) {
+            await interaction.editReply('❌ TOURNAMENT_FLEET_ID and TOURNAMENT_ROLE_ID must be set in .env to fetch players by role. Alternatively, provide player names directly with `/whitelist players:name1,name2`.');
+            return;
+        }
+
+        try {
+            const users = await fetchUsersByRole(fleetId, roleId);
+            playerNames = users.map(u => u.username);
+            sourceLabel = `Tournament Role: **${playerNames.length} players**`;
+
+            if (playerNames.length === 0) {
+                await interaction.editReply('❌ No players found with the configured tournament role on the Orion Drift dashboard.');
+                return;
+            }
+        } catch (err: any) {
+            await interaction.editReply(`❌ Failed to fetch players from Orion Drift: ${err?.message ?? err}`);
+            return;
+        }
+    }
 
     if (playerNames.length > 50) {
         await interaction.editReply(`❌ Too many players (${playerNames.length}). Max 50 allowed.`);

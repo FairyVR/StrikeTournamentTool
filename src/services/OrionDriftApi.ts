@@ -26,6 +26,9 @@ const ARENA_DISPLAY: Record<string, string> = {
     '0800_full_2': 'Farthest Back Right Arena',
 };
 
+const TOURNAMENT_FLEET_ID = process.env.TOURNAMENT_FLEET_ID || '';
+const TOURNAMENT_ROLE_ID = process.env.TOURNAMENT_ROLE_ID || '';
+
 function isConfigured(): boolean {
     return !!API_KEY && API_KEY !== 'your_api_key_here';
 }
@@ -74,6 +77,43 @@ export async function fetchStations(): Promise<StationInfo[]> {
             fleetName: s.fleet_name,
         }))
         .sort((a: StationInfo, b: StationInfo) => b.playerCount - a.playerCount);
+}
+
+export interface RoleUser {
+    username: string;
+    userId?: string;
+    roles?: string[];
+}
+
+export async function fetchUsersByRole(fleetId: string, roleId: string): Promise<RoleUser[]> {
+    if (!isConfigured()) {
+        console.log('[OrionDriftApi] [MOCK] Returning mock role users');
+        return [
+            { username: 'PlayerOne' },
+            { username: 'PlayerTwo' },
+            { username: 'PlayerThree' },
+            { username: 'PlayerFour' },
+            { username: 'PlayerFive' },
+            { username: 'PlayerSix' },
+        ];
+    }
+
+    const url = `${API_BASE}/fleets/${fleetId}/roles/${roleId}/users`;
+    const response = await makeRequest(url, {
+        headers: { 'x-api-key': API_KEY },
+    });
+
+    if (!response.ok) {
+        throw new Error(`Orion Drift API error ${response.status}: ${await response.text()}`);
+    }
+
+    const data = await response.json();
+    const users = Array.isArray(data) ? data : data.items ?? data.users ?? data.data ?? [];
+    return users.map((u: any) => ({
+        username: u.username ?? u.name ?? u.display_name ?? u.meta_name ?? '',
+        userId: u.user_id ?? u.id,
+        roles: u.roles ?? [],
+    })).filter((u: RoleUser) => u.username);
 }
 
 export async function setWhitelist(
