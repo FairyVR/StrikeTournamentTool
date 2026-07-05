@@ -10,6 +10,10 @@ export interface StationInfo {
     fleetName: string;
 }
 
+export type TeamOption = 'team0' | 'team1' | 'both';
+
+const WHITELIST_PREFIX = 'This,Arena,is,Currently,Whitelisted,,,,';
+
 export interface WhitelistResult {
     stationName: string;
     arenaKey: string;
@@ -185,11 +189,12 @@ export async function setWhitelist(
     stationName: string,
     playerNames: string[],
     arenaKeys: string[] = ALL_ARENA_KEYS,
+    team: TeamOption = 'both',
 ): Promise<WhitelistResult[]> {
     const results: WhitelistResult[] = [];
 
     if (!isConfigured()) {
-        console.log(`[OrionDriftApi] [MOCK] Setting whitelist on ${stationName} for ${playerNames.length} players, ${arenaKeys.length} arenas`);
+        console.log(`[OrionDriftApi] [MOCK] Setting whitelist on ${stationName} for ${playerNames.length} players, ${arenaKeys.length} arenas, team=${team}`);
         return arenaKeys.map(arenaKey => ({
             stationName,
             arenaKey,
@@ -201,14 +206,18 @@ export async function setWhitelist(
 
     for (const arenaKey of arenaKeys) {
         const playerList = playerNames.join(',');
-        const prefix = 'This,Arena,Is,Reserved,For,Tournament,Play,⁣,';
+        const value = WHITELIST_PREFIX + playerList;
 
-        const payload: Record<string, string> = {
-            [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.buseteam0whitelist`]: 'true',
-            [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.buseteam1whitelist`]: 'true',
-            [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.team0whitelist`]: prefix + playerList,
-            [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.team1whitelist`]: prefix + playerList,
-        };
+        const payload: Record<string, string> = {};
+
+        if (team === 'team0' || team === 'both') {
+            payload[`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.buseteam0whitelist`] = 'true';
+            payload[`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.team0whitelist`] = value;
+        }
+        if (team === 'team1' || team === 'both') {
+            payload[`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.buseteam1whitelist`] = 'true';
+            payload[`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.team1whitelist`] = value;
+        }
 
         try {
             const response = await makeRequest(configUrl, {
@@ -225,7 +234,7 @@ export async function setWhitelist(
                 console.error(`[OrionDriftApi] Failed to whitelist ${stationName}/${arenaKey}: ${response.status} ${errText}`);
                 results.push({ stationName, arenaKey, success: false, error: `HTTP ${response.status}` });
             } else {
-                console.log(`[OrionDriftApi] Whitelisted ${stationName}/${arenaKey} for ${playerNames.length} players`);
+                console.log(`[OrionDriftApi] Whitelisted ${stationName}/${arenaKey} for ${playerNames.length} players (${team})`);
                 results.push({ stationName, arenaKey, success: true });
             }
         } catch (err: any) {
@@ -338,10 +347,19 @@ export async function verifyWhitelist(
             const raw1 = config[`${prefix}team1whitelist`] || '';
 
             const whitelistEnabled = enabled0 === 'true' || enabled1 === 'true';
-            const parsePlayers = (raw: string) =>
-                raw.split(',')
+            const PLAYER_PREFIXES = ['This,Arena,is,Currently,Whitelisted,,,,', 'This,Arena,Is,Reserved,For,Tournament,Play,⁣,'];
+            const parsePlayers = (raw: string) => {
+                let data = raw;
+                for (const prefix of PLAYER_PREFIXES) {
+                    if (data.startsWith(prefix)) {
+                        data = data.slice(prefix.length);
+                        break;
+                    }
+                }
+                return data.split(',')
                     .map((s: string) => s.trim())
-                    .filter((s: string) => s && !s.startsWith('This,') && s !== '⁣');
+                    .filter((s: string) => s.length > 0);
+            };
 
             results.push({
                 arenaKey,

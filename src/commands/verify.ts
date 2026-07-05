@@ -82,14 +82,16 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
             .setTimestamp();
 
         for (const arena of arenas) {
-            const combined = [...new Set([...arena.team0Players, ...arena.team1Players])];
-            const playerList = combined.length > 0
-                ? combined.join(', ')
+            const redList = arena.team0Players.length > 0
+                ? arena.team0Players.join(', ')
+                : '(empty)';
+            const blueList = arena.team1Players.length > 0
+                ? arena.team1Players.join(', ')
                 : '(empty)';
 
             resultEmbed.addFields({
                 name: `${arena.whitelistEnabled ? '✅' : '❌'} ${arena.displayName} (${arena.arenaKey})`,
-                value: `Whitelist: **${arena.whitelistEnabled ? 'Enabled' : 'Disabled'}**\nPlayers (${combined.length}): \`${playerList}\``,
+                value: `Whitelist: **${arena.whitelistEnabled ? 'Enabled' : 'Disabled'}**\n🔴 Red: \`${redList}\`\n🔵 Blue: \`${blueList}\``,
                 inline: false,
             });
         }

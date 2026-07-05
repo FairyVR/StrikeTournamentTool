@@ -8,7 +8,7 @@ import {
     ComponentType,
 } from 'discord.js';
 import { isStaff } from '../services/StaffService';
-import { fetchStations, fetchRoles, fetchUsersByRole, setWhitelist, ALL_ARENAS, isUSEast } from '../services/OrionDriftApi';
+import { fetchStations, fetchRoles, fetchUsersByRole, setWhitelist, ALL_ARENAS, isUSEast, TeamOption } from '../services/OrionDriftApi';
 import { TournamentClient } from '../index';
 
 async function pickRole(interaction: ChatInputCommandInteraction, fleetId: string): Promise<{ roleId: string; roleName: string } | null> {
@@ -146,6 +146,43 @@ async function pickArenas(interaction: ChatInputCommandInteraction, label: strin
     }
 }
 
+async function pickTeam(interaction: ChatInputCommandInteraction, label: string): Promise<TeamOption | null> {
+    const options = [
+        { label: 'Red Team', description: 'Assign to Red (team0)', value: 'team0', emoji: '🔴' },
+        { label: 'Blue Team', description: 'Assign to Blue (team1)', value: 'team1', emoji: '🔵' },
+        { label: 'Both Teams', description: 'Assign to both teams', value: 'both', emoji: '🟣' },
+    ];
+
+    const row = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+            .setCustomId('team_select')
+            .setPlaceholder('Choose a team...')
+            .addOptions(options)
+    );
+
+    const embed = new EmbedBuilder()
+        .setTitle('🎯 Select Team')
+        .setDescription(`${label}\n\nWhich team should these players be whitelisted for?`)
+        .setColor('#5865F2');
+
+    await interaction.editReply({ embeds: [embed], components: [row] });
+
+    try {
+        const select = await interaction.channel!.awaitMessageComponent({
+            componentType: ComponentType.StringSelect,
+            filter: (i: StringSelectMenuInteraction) =>
+                i.customId === 'team_select' && i.user.id === interaction.user.id,
+            time: 60_000,
+        }) as StringSelectMenuInteraction;
+
+        await select.deferUpdate();
+        return select.values[0] as TeamOption;
+    } catch {
+        await interaction.editReply({ components: [] });
+        return null;
+    }
+}
+
 export const data = new SlashCommandBuilder()
     .setName('whitelist')
     .setDescription('Whitelist tournament players on arenas')
@@ -217,29 +254,35 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
         return;
     }
 
-    const station = await pickStation(interaction, sourceLabel);
+    const team = await pickTeam(interaction, sourceLabel);
+    if (!team) return;
+
+    const teamLabel = team === 'team0' ? 'Red' : team === 'team1' ? 'Blue' : 'Both';
+
+    const station = await pickStation(interaction, `${sourceLabel}\nTeam: **${teamLabel}**`);
     if (!station) return;
 
-    const arenaKeys = await pickArenas(interaction, `${sourceLabel}\nStation: **${station.stationName}**`);
+    const arenaKeys = await pickArenas(interaction, `${sourceLabel}\nTeam: **${teamLabel}**\nStation: **${station.stationName}**`);
     if (!arenaKeys) return;
 
     await interaction.editReply({
         embeds: [
             new EmbedBuilder()
                 .setTitle('⏳ Whitelisting...')
-                .setDescription(`Setting whitelist on **${station.stationName}** (${arenaKeys.length} arenas) for ${playerNames.length} players...`)
+                .setDescription(`Setting ${teamLabel} whitelist on **${station.stationName}** (${arenaKeys.length} arenas) for ${playerNames.length} players...`)
                 .setColor('#FFA500'),
         ],
         components: [],
     });
 
-    const results = await setWhitelist(station.stationId, station.stationName, playerNames, arenaKeys);
+    const results = await setWhitelist(station.stationId, station.stationName, playerNames, arenaKeys, team);
 
     client.tournament.whitelists.set(station.stationId, {
         stationId: station.stationId,
         stationName: station.stationName,
         playerNames,
         whitelistedAt: Date.now(),
+        team,
     });
 
     const successCount = results.filter(r => r.success).length;
@@ -250,6 +293,7 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
         .setColor(successCount === results.length ? '#00ff00' : '#ff9900')
         .addFields(
             { name: 'Station', value: `\`${station.stationName}\``, inline: true },
+            { name: 'Team', value: teamLabel === 'Both' ? '🟣 Both' : `${teamLabel === 'Red' ? '🔴' : '🔵'} ${teamLabel}`, inline: true },
             { name: 'Arenas', value: `${successCount}/${arenaKeys.length}`, inline: true },
             { name: 'Source', value: sourceLabel, inline: true },
             ...(failCount > 0 ? [{ name: 'Failed', value: `${failCount}`, inline: true }] : []),

@@ -3,6 +3,7 @@ export interface WhitelistState {
     stationName: string;
     playerNames: string[];
     whitelistedAt: number;
+    team?: 'team0' | 'team1' | 'both';
 }
 
 export class TournamentService {
