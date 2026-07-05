@@ -1,9 +1,9 @@
 export interface WhitelistState {
     stationId: string;
     stationName: string;
-    playerNames: string[];
+    redPlayers: string[];
+    bluePlayers: string[];
     whitelistedAt: number;
-    team?: 'team0' | 'team1' | 'both';
 }
 
 export class TournamentService {

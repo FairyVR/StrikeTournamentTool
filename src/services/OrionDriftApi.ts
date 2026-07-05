@@ -10,8 +10,6 @@ export interface StationInfo {
     fleetName: string;
 }
 
-export type TeamOption = 'team0' | 'team1' | 'both';
-
 const WHITELIST_PREFIX = 'This,Arena,is,Currently,Whitelisted,,,,';
 
 export interface WhitelistResult {
@@ -187,14 +185,14 @@ export async function fetchUsersByRole(fleetId: string, roleId: string): Promise
 export async function setWhitelist(
     stationId: string,
     stationName: string,
-    playerNames: string[],
+    redPlayers: string[],
+    bluePlayers: string[],
     arenaKeys: string[] = ALL_ARENA_KEYS,
-    team: TeamOption = 'both',
 ): Promise<WhitelistResult[]> {
     const results: WhitelistResult[] = [];
 
     if (!isConfigured()) {
-        console.log(`[OrionDriftApi] [MOCK] Setting whitelist on ${stationName} for ${playerNames.length} players, ${arenaKeys.length} arenas, team=${team}`);
+        console.log(`[OrionDriftApi] [MOCK] Setting whitelist on ${stationName}: ${redPlayers.length} red, ${bluePlayers.length} blue, ${arenaKeys.length} arenas`);
         return arenaKeys.map(arenaKey => ({
             stationName,
             arenaKey,
@@ -205,18 +203,15 @@ export async function setWhitelist(
     const configUrl = `${API_BASE}/stations/${stationId}/config?include_fleet_config=true&include_event_config=false`;
 
     for (const arenaKey of arenaKeys) {
-        const playerList = playerNames.join(',');
-        const value = WHITELIST_PREFIX + playerList;
-
         const payload: Record<string, string> = {};
 
-        if (team === 'team0' || team === 'both') {
+        if (redPlayers.length > 0) {
             payload[`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.buseteam0whitelist`] = 'true';
-            payload[`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.team0whitelist`] = value;
+            payload[`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.team0whitelist`] = WHITELIST_PREFIX + redPlayers.join(',');
         }
-        if (team === 'team1' || team === 'both') {
+        if (bluePlayers.length > 0) {
             payload[`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.buseteam1whitelist`] = 'true';
-            payload[`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.team1whitelist`] = value;
+            payload[`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.team1whitelist`] = WHITELIST_PREFIX + bluePlayers.join(',');
         }
 
         try {
@@ -234,7 +229,8 @@ export async function setWhitelist(
                 console.error(`[OrionDriftApi] Failed to whitelist ${stationName}/${arenaKey}: ${response.status} ${errText}`);
                 results.push({ stationName, arenaKey, success: false, error: `HTTP ${response.status}` });
             } else {
-                console.log(`[OrionDriftApi] Whitelisted ${stationName}/${arenaKey} for ${playerNames.length} players (${team})`);
+                const totalPlayers = redPlayers.length + bluePlayers.length;
+                console.log(`[OrionDriftApi] Whitelisted ${stationName}/${arenaKey} for ${totalPlayers} players (${redPlayers.length}R/${bluePlayers.length}B)`);
                 results.push({ stationName, arenaKey, success: true });
             }
         } catch (err: any) {

@@ -5,52 +5,143 @@ import {
     ActionRowBuilder,
     StringSelectMenuBuilder,
     StringSelectMenuInteraction,
+    ModalBuilder,
+    TextInputBuilder,
+    TextInputStyle,
     ComponentType,
 } from 'discord.js';
 import { isStaff } from '../services/StaffService';
-import { fetchStations, fetchRoles, fetchUsersByRole, setWhitelist, ALL_ARENAS, isUSEast, TeamOption } from '../services/OrionDriftApi';
+import { fetchStations, fetchRoles, fetchUsersByRole, setWhitelist, ALL_ARENAS, isUSEast } from '../services/OrionDriftApi';
 import { TournamentClient } from '../index';
 
-async function pickRole(interaction: ChatInputCommandInteraction, fleetId: string): Promise<{ roleId: string; roleName: string } | null> {
-    const roles = await fetchRoles(fleetId);
-    if (roles.length === 0) {
-        await interaction.editReply('❌ No roles found on this fleet.');
-        return null;
-    }
-
-    const options = roles.slice(0, 25).map(r => ({
-        label: r.roleName,
-        description: `${r.userCount} player(s)`,
-        value: r.roleId,
-    }));
+async function pickTeamPlayers(
+    interaction: ChatInputCommandInteraction,
+    fleetId: string,
+    teamLabel: string,
+): Promise<{ players: string[]; label: string } | null> {
+    const sourceOptions = [
+        { label: 'Enter manually', description: `Type comma-separated names for ${teamLabel}`, value: 'manual', emoji: '📝' },
+        { label: 'Pick from dashboard role', description: `Select a role for ${teamLabel}`, value: 'role', emoji: '🎯' },
+        { label: `No ${teamLabel}`, description: `Skip — no players for ${teamLabel}`, value: 'skip', emoji: '⏭️' },
+    ];
 
     const row = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
         new StringSelectMenuBuilder()
-            .setCustomId('role_select')
-            .setPlaceholder('Choose a dashboard role...')
-            .addOptions(options)
+            .setCustomId(`source_${teamLabel}`)
+            .setPlaceholder(`How to pick ${teamLabel} players?`)
+            .addOptions(sourceOptions)
     );
 
-    const embed = new EmbedBuilder()
-        .setTitle('🎯 Select Dashboard Role')
-        .setDescription('Choose which Orion Drift dashboard role to whitelist.')
-        .setColor('#5865F2')
-        .setFooter({ text: `${roles.length} roles available` })
-        .setTimestamp();
-
-    await interaction.editReply({ embeds: [embed], components: [row] });
+    await interaction.editReply({
+        embeds: [
+            new EmbedBuilder()
+                .setTitle(`🎯 ${teamLabel} Team Players`)
+                .setDescription(`How would you like to select players for the **${teamLabel}** team?`)
+                .setColor('#5865F2'),
+        ],
+        components: [row],
+    });
 
     try {
         const select = await interaction.channel!.awaitMessageComponent({
             componentType: ComponentType.StringSelect,
             filter: (i: StringSelectMenuInteraction) =>
-                i.customId === 'role_select' && i.user.id === interaction.user.id,
+                i.customId === `source_${teamLabel}` && i.user.id === interaction.user.id,
             time: 60_000,
         }) as StringSelectMenuInteraction;
 
-        await select.deferUpdate();
-        const picked = roles.find(r => r.roleId === select.values[0])!;
-        return { roleId: picked.roleId, roleName: picked.roleName };
+        const choice = select.values[0];
+
+        if (choice === 'skip') {
+            await select.deferUpdate();
+            return { players: [], label: `No ${teamLabel}` };
+        }
+
+        if (choice === 'manual') {
+            const modal = new ModalBuilder()
+                .setCustomId(`modal_${teamLabel}`)
+                .setTitle(`${teamLabel} Team Players`)
+                .addComponents(
+                    new ActionRowBuilder<TextInputBuilder>().addComponents(
+                        new TextInputBuilder()
+                            .setCustomId('player_names')
+                            .setLabel('Comma-separated player names')
+                            .setStyle(TextInputStyle.Paragraph)
+                            .setPlaceholder('Player1, Player2, Player3')
+                            .setRequired(true)
+                            .setMaxLength(1000)
+                    )
+                );
+
+            await select.showModal(modal);
+
+            const modalSubmit = await interaction.awaitModalSubmit({
+                filter: (i) => i.customId === `modal_${teamLabel}` && i.user.id === interaction.user.id,
+                time: 120_000,
+            });
+
+            const raw = modalSubmit.fields.getTextInputValue('player_names');
+            const players = raw.split(',').map(s => s.trim()).filter(s => s.length > 0);
+            await modalSubmit.deferUpdate();
+
+            return { players, label: `Manual: **${players.length} players**` };
+        }
+
+        if (choice === 'role') {
+            await select.deferUpdate();
+
+            const roles = await fetchRoles(fleetId);
+            if (roles.length === 0) {
+                await interaction.editReply({ content: '❌ No roles found on this fleet.', embeds: [], components: [] });
+                return { players: [], label: 'No players' };
+            }
+
+            const roleOptions = roles.slice(0, 25).map(r => ({
+                label: r.roleName,
+                description: `${r.userCount} player(s)`,
+                value: r.roleId,
+            }));
+
+            const roleRow = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+                new StringSelectMenuBuilder()
+                    .setCustomId(`role_${teamLabel}`)
+                    .setPlaceholder(`Choose a role for ${teamLabel}...`)
+                    .addOptions(roleOptions)
+            );
+
+            await interaction.editReply({
+                embeds: [
+                    new EmbedBuilder()
+                        .setTitle(`🎯 Select Role for ${teamLabel}`)
+                        .setDescription(`Choose which dashboard role to use for the **${teamLabel}** team.`)
+                        .setColor('#5865F2'),
+                ],
+                components: [roleRow],
+            });
+
+            const roleSelect = await interaction.channel!.awaitMessageComponent({
+                componentType: ComponentType.StringSelect,
+                filter: (i: StringSelectMenuInteraction) =>
+                    i.customId === `role_${teamLabel}` && i.user.id === interaction.user.id,
+                time: 60_000,
+            }) as StringSelectMenuInteraction;
+
+            await roleSelect.deferUpdate();
+            const pickedRoleId = roleSelect.values[0];
+            const matched = roles.find(r => r.roleId === pickedRoleId)!;
+
+            let players: string[];
+            if (matched.users.length > 0) {
+                players = matched.users.map(u => u.username);
+            } else {
+                const users = await fetchUsersByRole(fleetId, pickedRoleId);
+                players = users.map(u => u.username);
+            }
+
+            return { players, label: `Role: **${matched.roleName}** (${players.length} players)` };
+        }
+
+        return null;
     } catch {
         await interaction.editReply({ components: [] });
         return null;
@@ -81,7 +172,7 @@ async function pickStation(interaction: ChatInputCommandInteraction, label: stri
 
     const embed = new EmbedBuilder()
         .setTitle('🎯 Select Station')
-        .setDescription(`${label}\n\nNow choose a station to whitelist on all 4 ranked arenas.`)
+        .setDescription(`${label}\n\nNow choose a station.`)
         .setColor('#5865F2')
         .setFooter({ text: `${strikeStations.length} US East stations online` })
         .setTimestamp();
@@ -146,51 +237,9 @@ async function pickArenas(interaction: ChatInputCommandInteraction, label: strin
     }
 }
 
-async function pickTeam(interaction: ChatInputCommandInteraction, label: string): Promise<TeamOption | null> {
-    const options = [
-        { label: 'Red Team', description: 'Assign to Red (team0)', value: 'team0', emoji: '🔴' },
-        { label: 'Blue Team', description: 'Assign to Blue (team1)', value: 'team1', emoji: '🔵' },
-        { label: 'Both Teams', description: 'Assign to both teams', value: 'both', emoji: '🟣' },
-    ];
-
-    const row = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
-        new StringSelectMenuBuilder()
-            .setCustomId('team_select')
-            .setPlaceholder('Choose a team...')
-            .addOptions(options)
-    );
-
-    const embed = new EmbedBuilder()
-        .setTitle('🎯 Select Team')
-        .setDescription(`${label}\n\nWhich team should these players be whitelisted for?`)
-        .setColor('#5865F2');
-
-    await interaction.editReply({ embeds: [embed], components: [row] });
-
-    try {
-        const select = await interaction.channel!.awaitMessageComponent({
-            componentType: ComponentType.StringSelect,
-            filter: (i: StringSelectMenuInteraction) =>
-                i.customId === 'team_select' && i.user.id === interaction.user.id,
-            time: 60_000,
-        }) as StringSelectMenuInteraction;
-
-        await select.deferUpdate();
-        return select.values[0] as TeamOption;
-    } catch {
-        await interaction.editReply({ components: [] });
-        return null;
-    }
-}
-
 export const data = new SlashCommandBuilder()
     .setName('whitelist')
-    .setDescription('Whitelist tournament players on arenas')
-    .addStringOption(option =>
-        option.setName('players')
-            .setDescription('Comma-separated player names (skip to pick a role from the dashboard)')
-            .setRequired(false)
-    );
+    .setDescription('Whitelist tournament players on arenas');
 
 export async function execute(interaction: ChatInputCommandInteraction): Promise<void> {
     const client = interaction.client as TournamentClient;
@@ -204,85 +253,56 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
 
     await interaction.deferReply({ ephemeral: true });
 
-    let playerNames: string[] = [];
-    let sourceLabel = '';
-
-    const playersStr = interaction.options.getString('players', false);
-
-    if (playersStr) {
-        playerNames = playersStr
-            .split(',')
-            .map(s => s.trim())
-            .filter(s => s.length > 0)
-            .map(n => n.replace(/,/g, ''));
-        sourceLabel = `Manual: **${playerNames.length} players**`;
-
-        if (playerNames.length === 0) {
-            await interaction.editReply('❌ No valid player names provided.');
-            return;
-        }
-    } else {
-        const fleetId = process.env.TOURNAMENT_FLEET_ID;
-        if (!fleetId) {
-            await interaction.editReply('❌ TOURNAMENT_FLEET_ID must be set in .env to fetch dashboard roles.');
-            return;
-        }
-
-        const picked = await pickRole(interaction, fleetId);
-        if (!picked) return;
-
-        const roles = await fetchRoles(fleetId);
-        const matched = roles.find(r => r.roleId === picked.roleId);
-
-        if (matched && matched.users.length > 0) {
-            playerNames = matched.users.map(u => u.username);
-        } else {
-            const users = await fetchUsersByRole(fleetId, picked.roleId);
-            playerNames = users.map(u => u.username);
-        }
-
-        sourceLabel = `Role: **${picked.roleName}** (${playerNames.length} players)`;
-
-        if (playerNames.length === 0) {
-            await interaction.editReply(`❌ No players found with the role "${picked.roleName}".`);
-            return;
-        }
-    }
-
-    if (playerNames.length > 50) {
-        await interaction.editReply(`❌ Too many players (${playerNames.length}). Max 50 allowed.`);
+    const fleetId = process.env.TOURNAMENT_FLEET_ID;
+    if (!fleetId) {
+        await interaction.editReply('❌ TOURNAMENT_FLEET_ID must be set in .env to fetch dashboard roles.');
         return;
     }
 
-    const team = await pickTeam(interaction, sourceLabel);
-    if (!team) return;
+    const red = await pickTeamPlayers(interaction, fleetId, 'Red');
+    if (red === null) return;
 
-    const teamLabel = team === 'team0' ? 'Red' : team === 'team1' ? 'Blue' : 'Both';
+    const blue = await pickTeamPlayers(interaction, fleetId, 'Blue');
+    if (blue === null) return;
 
-    const station = await pickStation(interaction, `${sourceLabel}\nTeam: **${teamLabel}**`);
+    if (red.players.length === 0 && blue.players.length === 0) {
+        await interaction.editReply('❌ You must provide players for at least one team.');
+        return;
+    }
+
+    if (red.players.length > 50 || blue.players.length > 50) {
+        await interaction.editReply('❌ Max 50 players per team.');
+        return;
+    }
+
+    const teamSummary = [];
+    if (red.players.length > 0) teamSummary.push(`🔴 Red: ${red.label}`);
+    if (blue.players.length > 0) teamSummary.push(`🔵 Blue: ${blue.label}`);
+
+    const station = await pickStation(interaction, teamSummary.join('\n'));
     if (!station) return;
 
-    const arenaKeys = await pickArenas(interaction, `${sourceLabel}\nTeam: **${teamLabel}**\nStation: **${station.stationName}**`);
+    const arenaKeys = await pickArenas(interaction, [...teamSummary, `Station: **${station.stationName}**`].join('\n'));
     if (!arenaKeys) return;
 
     await interaction.editReply({
         embeds: [
             new EmbedBuilder()
                 .setTitle('⏳ Whitelisting...')
-                .setDescription(`Setting ${teamLabel} whitelist on **${station.stationName}** (${arenaKeys.length} arenas) for ${playerNames.length} players...`)
+                .setDescription(`Setting whitelist on **${station.stationName}** (${arenaKeys.length} arenas)...`)
                 .setColor('#FFA500'),
         ],
         components: [],
     });
 
-    const results = await setWhitelist(station.stationId, station.stationName, playerNames, arenaKeys, team);
+    const results = await setWhitelist(station.stationId, station.stationName, red.players, blue.players, arenaKeys);
 
     client.tournament.whitelists.set(station.stationId, {
         stationId: station.stationId,
         stationName: station.stationName,
-        playerNames,
+        redPlayers: red.players,
+        bluePlayers: blue.players,
         whitelistedAt: Date.now(),
-        team,
     });
 
     const successCount = results.filter(r => r.success).length;
@@ -293,9 +313,8 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
         .setColor(successCount === results.length ? '#00ff00' : '#ff9900')
         .addFields(
             { name: 'Station', value: `\`${station.stationName}\``, inline: true },
-            { name: 'Team', value: teamLabel === 'Both' ? '🟣 Both' : `${teamLabel === 'Red' ? '🔴' : '🔵'} ${teamLabel}`, inline: true },
+            { name: 'Teams', value: teamSummary.join('\n') || '(none)', inline: true },
             { name: 'Arenas', value: `${successCount}/${arenaKeys.length}`, inline: true },
-            { name: 'Source', value: sourceLabel, inline: true },
             ...(failCount > 0 ? [{ name: 'Failed', value: `${failCount}`, inline: true }] : []),
         )
         .setTimestamp();
