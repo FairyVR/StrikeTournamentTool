@@ -6,12 +6,10 @@ import fs from 'fs';
 import path from 'path';
 
 import { TournamentService } from './services/TournamentService';
-import { TournamentManager } from './services/TournamentManager';
 
 export class TournamentClient extends Client {
     public commands = new Collection<string, any>();
     public tournament = new TournamentService();
-    public tournamentManager = new TournamentManager();
 
     constructor() {
         super({
