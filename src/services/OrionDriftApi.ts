@@ -8,6 +8,7 @@ export interface StationInfo {
     playerCount: number;
     online: boolean;
     fleetName: string;
+    fleetId?: string;
 }
 
 const WHITELIST_PREFIX = 'This,Arena,is,Currently,Whitelisted,,,,';
@@ -70,6 +71,32 @@ async function makeRequest(url: string, options: RequestInit = {}): Promise<Resp
 
 const US_EAST_REGIONS = ['us-east-1', 'us-east-2'];
 
+function normalizeFleetValue(value?: string): string {
+    return (value ?? '').trim().toLowerCase();
+}
+
+export function isTournamentFleetStation(station: StationInfo): boolean {
+    const configuredFleetId = normalizeFleetValue(process.env.TOURNAMENT_FLEET_ID);
+    const configuredFleetName = normalizeFleetValue(process.env.TOURNAMENT_FLEET_NAME);
+
+    const stationFleetId = normalizeFleetValue(station.fleetId);
+    const stationFleetName = normalizeFleetValue(station.fleetName);
+
+    if (configuredFleetId && stationFleetId === configuredFleetId) {
+        return true;
+    }
+
+    if (configuredFleetName && (stationFleetName === configuredFleetName || stationFleetName.includes(configuredFleetName))) {
+        return true;
+    }
+
+    if (!configuredFleetId && !configuredFleetName) {
+        return stationFleetName === 'strike' || stationFleetName === 'strike tournament' || stationFleetName.includes('strike');
+    }
+
+    return false;
+}
+
 export function isUSEast(station: StationInfo): boolean {
     return US_EAST_REGIONS.includes(station.region);
 }
@@ -100,7 +127,8 @@ export async function fetchStations(): Promise<StationInfo[]> {
             region: s.region,
             playerCount: s.player_count ?? 0,
             online: s.online,
-            fleetName: s.fleet_name,
+            fleetName: s.fleet_name ?? s.fleetName ?? s.fleet?.name ?? '',
+            fleetId: s.fleet_id ?? s.fleetId ?? s.fleet?.id ?? s.fleet?.fleet_id ?? '',
         }))
         .sort((a: StationInfo, b: StationInfo) => b.playerCount - a.playerCount);
 }
@@ -383,7 +411,7 @@ export async function clearAllWhitelists(): Promise<{ stationName: string; resul
     }
 
     const stations = await fetchStations();
-    const strikeStations = stations.filter(s => s.fleetName === 'Strike').filter(isUSEast);
+    const strikeStations = stations.filter(isTournamentFleetStation).filter(isUSEast);
     const allResults: { stationName: string; results: WhitelistResult[] }[] = [];
 
     for (const station of strikeStations) {
@@ -396,8 +424,8 @@ export async function clearAllWhitelists(): Promise<{ stationName: string; resul
 
 function getMockStations(): StationInfo[] {
     return [
-        { stationId: 'mock-001', stationName: 'FieldHouse US East 1', region: 'us-east-1', playerCount: 42, online: true, fleetName: 'Strike' },
-        { stationId: 'mock-002', stationName: 'FieldHouse US East 2', region: 'us-east-2', playerCount: 38, online: true, fleetName: 'Strike' },
-        { stationId: 'mock-003', stationName: 'FieldHouse US West 1', region: 'us-west-2', playerCount: 25, online: true, fleetName: 'Strike' },
+        { stationId: 'mock-001', stationName: 'FieldHouse US East 1', region: 'us-east-1', playerCount: 42, online: true, fleetName: 'Strike Tournament', fleetId: 'mock-fleet' },
+        { stationId: 'mock-002', stationName: 'FieldHouse US East 2', region: 'us-east-2', playerCount: 38, online: true, fleetName: 'Strike Tournament', fleetId: 'mock-fleet' },
+        { stationId: 'mock-003', stationName: 'FieldHouse US West 1', region: 'us-west-2', playerCount: 25, online: true, fleetName: 'Strike Tournament', fleetId: 'mock-fleet' },
     ];
 }

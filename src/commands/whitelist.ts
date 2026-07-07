@@ -11,17 +11,21 @@ import {
     ComponentType,
 } from 'discord.js';
 import { isStaff } from '../services/StaffService';
-import { fetchStations, fetchRoles, fetchUsersByRole, setWhitelist, ALL_ARENAS, isUSEast } from '../services/OrionDriftApi';
+import { fetchStations, fetchRoles, fetchUsersByRole, setWhitelist, ALL_ARENAS, isUSEast, isTournamentFleetStation } from '../services/OrionDriftApi';
 import { TournamentClient } from '../index';
 
 async function pickTeamPlayers(
     interaction: ChatInputCommandInteraction,
     fleetId: string,
     teamLabel: string,
+    existingPlayers?: string[],
 ): Promise<{ players: string[]; label: string } | null> {
     const sourceOptions = [
         { label: 'Enter manually', description: `Type comma-separated names for ${teamLabel}`, value: 'manual', emoji: '📝' },
         { label: 'Pick from dashboard role', description: `Select a role for ${teamLabel}`, value: 'role', emoji: '🎯' },
+        ...(teamLabel === 'Blue' && existingPlayers && existingPlayers.length > 0
+            ? [{ label: 'Use same players as Red', description: 'Apply the same whitelist players to both teams', value: 'same_as_red', emoji: '🔁' }]
+            : []),
         { label: `No ${teamLabel}`, description: `Skip — no players for ${teamLabel}`, value: 'skip', emoji: '⏭️' },
     ];
 
@@ -55,6 +59,11 @@ async function pickTeamPlayers(
         if (choice === 'skip') {
             await select.deferUpdate();
             return { players: [], label: `No ${teamLabel}` };
+        }
+
+        if (choice === 'same_as_red') {
+            await select.deferUpdate();
+            return { players: existingPlayers ?? [], label: `Same as Red (${(existingPlayers ?? []).length} players)` };
         }
 
         if (choice === 'manual') {
@@ -150,10 +159,10 @@ async function pickTeamPlayers(
 
 async function pickStation(interaction: ChatInputCommandInteraction, label: string): Promise<{ stationId: string; stationName: string } | null> {
     const stations = await fetchStations();
-    const strikeStations = stations.filter(s => s.fleetName === 'Strike').filter(isUSEast);
+    const strikeStations = stations.filter(isTournamentFleetStation).filter(isUSEast);
 
     if (strikeStations.length === 0) {
-        await interaction.editReply('❌ No online US East Strike stations found.');
+        await interaction.editReply('❌ No online US East stations found for the configured tournament fleet.');
         return null;
     }
 
@@ -262,7 +271,7 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
     const red = await pickTeamPlayers(interaction, fleetId, 'Red');
     if (red === null) return;
 
-    const blue = await pickTeamPlayers(interaction, fleetId, 'Blue');
+    const blue = await pickTeamPlayers(interaction, fleetId, 'Blue', red.players);
     if (blue === null) return;
 
     if (red.players.length === 0 && blue.players.length === 0) {

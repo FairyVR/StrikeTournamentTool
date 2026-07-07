@@ -8,15 +8,15 @@ import {
     ComponentType,
 } from 'discord.js';
 import { isStaff } from '../services/StaffService';
-import { fetchStations, clearWhitelist, ALL_ARENAS, isUSEast } from '../services/OrionDriftApi';
+import { fetchStations, clearWhitelist, ALL_ARENAS, isUSEast, isTournamentFleetStation } from '../services/OrionDriftApi';
 import { TournamentClient } from '../index';
 
 async function pickStation(interaction: ChatInputCommandInteraction): Promise<{ stationId: string; stationName: string } | null> {
     const stations = await fetchStations();
-    const strikeStations = stations.filter(s => s.fleetName === 'Strike').filter(isUSEast);
+    const strikeStations = stations.filter(isTournamentFleetStation).filter(isUSEast);
 
     if (strikeStations.length === 0) {
-        await interaction.editReply('❌ No online US East Strike stations found.');
+        await interaction.editReply('❌ No online US East stations found for the configured tournament fleet.');
         return null;
     }
 
