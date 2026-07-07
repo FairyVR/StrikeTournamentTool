@@ -20,27 +20,68 @@ export interface WhitelistResult {
     error?: string;
 }
 
+export const STRIKE_FIELDHOUSE_ARENAS: { key: string; display: string; group: string }[] = [
+    { key: 'fieldhouse_03', display: 'Fieldhouse Strike Close Right', group: 'Fieldhouse' },
+    { key: 'fieldhouse_04', display: 'Fieldhouse Strike Close Left', group: 'Fieldhouse' },
+    { key: 'fieldhouse_05', display: 'Fieldhouse Strike Far Right', group: 'Fieldhouse' },
+    { key: 'fieldhouse_06', display: 'Fieldhouse Strike Far Left', group: 'Fieldhouse' },
+];
+
+export const STRIKE_LE_ARENAS: { key: string; display: string; group: string }[] = [
+    { key: '0800_full_4', display: 'Farthest Back Left Arena', group: 'Strike LE' },
+    { key: '0800_full_2', display: 'Farthest Back Right Arena', group: 'Strike LE' },
+    { key: '1200_full_weekly_race', display: '1st 1v1 Arena', group: 'Strike LE' },
+    { key: '0800_full_3', display: '2nd 1v1 Arena', group: 'Strike LE' },
+    { key: '1200_full_4', display: 'First 3v3 Arena', group: 'Strike LE' },
+    { key: '1200_full_2', display: 'First 2v2 Arena', group: 'Strike LE' },
+    { key: '0800_full_1', display: 'Third 2v2 Arena', group: 'Strike LE' },
+    { key: '1200_full_3', display: 'Second 2v2 Arena', group: 'Strike LE' },
+];
+
+export const DRIFTBALL_3V3_ARENAS: { key: string; display: string; group: string }[] = [
+    { key: 'tkb_plazaeast', display: 'Plaza East', group: 'Driftball 3v3' },
+    { key: 'tkb_plazawest', display: 'Plaza West', group: 'Driftball 3v3' },
+    { key: 'tkb_prime', display: 'Prime Arena', group: 'Driftball 3v3' },
+    { key: 'tkb_fieldhouseeast', display: 'Fieldhouse East', group: 'Driftball 3v3' },
+    { key: 'tkb_fieldhousewest', display: 'Fieldhouse West', group: 'Driftball 3v3' },
+    { key: 'tkb_bunker', display: 'Bunker', group: 'Driftball 3v3' },
+];
+
+export const DRIFTBALL_4V4_ARENAS: { key: string; display: string; group: string }[] = [
+    { key: 'driftball east 01', display: 'East Front 4v4 Arena', group: 'Driftball 4v4' },
+    { key: 'driftball east 02', display: 'East Back 4v4 Arena', group: 'Driftball 4v4' },
+    { key: 'driftball west 01', display: 'West Front 4v4 Arena', group: 'Driftball 4v4' },
+    { key: 'driftball west 02', display: 'West Back 4v4 Arena', group: 'Driftball 4v4' },
+];
+
+export const Z_DRIFT_ARENAS: { key: string; display: string; group: string }[] = [
+    { key: 'zdrift_01', display: 'Left Z Drift', group: 'Z Drift' },
+    { key: 'zdriftgamejam1', display: 'Middle Z Drift', group: 'Z Drift' },
+    { key: 'zdrift_02', display: 'Right Z Drift', group: 'Z Drift' },
+];
+
+export const DRIFTBLITZ_ARENAS: { key: string; display: string; group: string }[] = [
+    { key: 'driftplexsoccerwestback', display: 'Back Driftblitz', group: 'Driftblitz' },
+    { key: 'driftplexsoccerwestfront', display: 'Front Driftblitz', group: 'Driftblitz' },
+    { key: 'soccerhalfg', display: 'Half G Driftblitz', group: 'Driftblitz' },
+];
+
 export const ALL_ARENA_KEYS = [
-    '0800_full_4', '0800_full_2',
-    '1200_full_weekly_race',
-    '0800_full_3',
-    '1200_full_4', '1200_full_2', '0800_full_1', '1200_full_3',
-    'fieldhouse_03', 'fieldhouse_04', 'fieldhouse_05', 'fieldhouse_06',
+    ...STRIKE_FIELDHOUSE_ARENAS.map(a => a.key),
+    ...STRIKE_LE_ARENAS.map(a => a.key),
+    ...DRIFTBALL_3V3_ARENAS.map(a => a.key),
+    ...DRIFTBALL_4V4_ARENAS.map(a => a.key),
+    ...Z_DRIFT_ARENAS.map(a => a.key),
+    ...DRIFTBLITZ_ARENAS.map(a => a.key),
 ];
 
 export const ALL_ARENAS: { key: string; display: string; group: string }[] = [
-    { key: '0800_full_4', display: 'Farthest Back Left Arena', group: 'Strike Ranked' },
-    { key: '0800_full_2', display: 'Farthest Back Right Arena', group: 'Strike Ranked' },
-    { key: '1200_full_weekly_race', display: '1st 1v1 Arena', group: 'Strike Ranked' },
-    { key: '0800_full_3', display: '2nd 1v1 Arena', group: 'Strike Ranked' },
-    { key: '1200_full_4', display: 'First 3v3 Arena', group: 'Strike Ranked' },
-    { key: '1200_full_2', display: 'First 2v2 Arena', group: 'Strike Ranked' },
-    { key: '0800_full_1', display: 'Third 2v2 Arena', group: 'Strike Ranked' },
-    { key: '1200_full_3', display: 'Second 2v2 Arena', group: 'Strike Ranked' },
-    { key: 'fieldhouse_03', display: 'Fieldhouse — First on the Right', group: 'Fieldhouse' },
-    { key: 'fieldhouse_04', display: 'Fieldhouse — First on the Left', group: 'Fieldhouse' },
-    { key: 'fieldhouse_05', display: 'Fieldhouse — Back Right', group: 'Fieldhouse' },
-    { key: 'fieldhouse_06', display: 'Fieldhouse — Back Left', group: 'Fieldhouse' },
+    ...STRIKE_FIELDHOUSE_ARENAS,
+    ...STRIKE_LE_ARENAS,
+    ...DRIFTBALL_3V3_ARENAS,
+    ...DRIFTBALL_4V4_ARENAS,
+    ...Z_DRIFT_ARENAS,
+    ...DRIFTBLITZ_ARENAS,
 ];
 
 const ARENA_DISPLAY: Record<string, string> = {};

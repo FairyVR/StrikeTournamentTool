@@ -11,21 +11,53 @@ import {
     ComponentType,
 } from 'discord.js';
 import { isStaff } from '../services/StaffService';
-import { fetchStations, fetchRoles, fetchUsersByRole, setWhitelist, ALL_ARENAS, isUSEast, isTournamentFleetStation } from '../services/OrionDriftApi';
+import { fetchStations, fetchRoles, fetchUsersByRole, setWhitelist, ALL_ARENAS, STRIKE_FIELDHOUSE_ARENAS, STRIKE_LE_ARENAS, DRIFTBALL_3V3_ARENAS, DRIFTBALL_4V4_ARENAS, Z_DRIFT_ARENAS, DRIFTBLITZ_ARENAS, isUSEast, isTournamentFleetStation } from '../services/OrionDriftApi';
 import { TournamentClient } from '../index';
+
+async function pickTeamMode(interaction: ChatInputCommandInteraction): Promise<'same' | 'different' | null> {
+    const row = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+            .setCustomId('team_mode_select')
+            .setPlaceholder('How should the whitelist be applied?')
+            .addOptions([
+                { label: 'Use different Red and Blue players', description: 'Pick separate players for each team', value: 'different', emoji: '⚔️' },
+                { label: 'Apply the same players to both teams', description: 'Use one shared whitelist list for Red and Blue', value: 'same', emoji: '🔁' },
+            ])
+    );
+
+    await interaction.editReply({
+        embeds: [
+            new EmbedBuilder()
+                .setTitle('🎯 Whitelist Mode')
+                .setDescription('Choose whether Red and Blue should use different player lists, or the same shared list.')
+                .setColor('#5865F2'),
+        ],
+        components: [row],
+    });
+
+    try {
+        const select = await interaction.channel!.awaitMessageComponent({
+            componentType: ComponentType.StringSelect,
+            filter: (i: StringSelectMenuInteraction) => i.customId === 'team_mode_select' && i.user.id === interaction.user.id,
+            time: 60_000,
+        }) as StringSelectMenuInteraction;
+
+        await select.deferUpdate();
+        return select.values[0] === 'same' ? 'same' : 'different';
+    } catch {
+        await interaction.editReply({ components: [] });
+        return null;
+    }
+}
 
 async function pickTeamPlayers(
     interaction: ChatInputCommandInteraction,
     fleetId: string,
     teamLabel: string,
-    existingPlayers?: string[],
 ): Promise<{ players: string[]; label: string } | null> {
     const sourceOptions = [
         { label: 'Enter manually', description: `Type comma-separated names for ${teamLabel}`, value: 'manual', emoji: '📝' },
         { label: 'Pick from dashboard role', description: `Select a role for ${teamLabel}`, value: 'role', emoji: '🎯' },
-        ...(teamLabel === 'Blue' && existingPlayers && existingPlayers.length > 0
-            ? [{ label: 'Use same players as Red', description: 'Apply the same whitelist players to both teams', value: 'same_as_red', emoji: '🔁' }]
-            : []),
         { label: `No ${teamLabel}`, description: `Skip — no players for ${teamLabel}`, value: 'skip', emoji: '⏭️' },
     ];
 
@@ -61,11 +93,6 @@ async function pickTeamPlayers(
             return { players: [], label: `No ${teamLabel}` };
         }
 
-        if (choice === 'same_as_red') {
-            await select.deferUpdate();
-            return { players: existingPlayers ?? [], label: `Same as Red (${(existingPlayers ?? []).length} players)` };
-        }
-
         if (choice === 'manual') {
             const modal = new ModalBuilder()
                 .setCustomId(`modal_${teamLabel}`)
@@ -77,6 +104,7 @@ async function pickTeamPlayers(
                             .setLabel('Comma-separated player names')
                             .setStyle(TextInputStyle.Paragraph)
                             .setPlaceholder('Player1, Player2, Player3')
+                            .setValue('All,Tournament,Players,Whitelisted!, , , , , , , , , , , , , , ,(Begin entering player names here)')
                             .setRequired(true)
                             .setMaxLength(1000)
                     )
@@ -205,27 +233,63 @@ async function pickStation(interaction: ChatInputCommandInteraction, label: stri
     }
 }
 
+function parseArenaKeys(raw: string): string[] {
+    return raw
+        .split(/[\n,]+/)
+        .map(s => s.trim())
+        .filter(s => s.length > 0);
+}
+
+function getCategoryArenaKeys(category: string): string[] {
+    switch (category) {
+        case 'all-known':
+            return ALL_ARENAS.map(a => a.key);
+        case 'all-strike':
+            return [...STRIKE_FIELDHOUSE_ARENAS, ...STRIKE_LE_ARENAS].map(a => a.key);
+        case 'all-fieldhouse':
+            return STRIKE_FIELDHOUSE_ARENAS.map(a => a.key);
+        case 'all-strike-le':
+            return STRIKE_LE_ARENAS.map(a => a.key);
+        case 'all-driftball-3v3':
+            return DRIFTBALL_3V3_ARENAS.map(a => a.key);
+        case 'all-driftball-4v4':
+            return DRIFTBALL_4V4_ARENAS.map(a => a.key);
+        case 'all-z-drift':
+            return Z_DRIFT_ARENAS.map(a => a.key);
+        case 'all-driftblitz':
+            return DRIFTBLITZ_ARENAS.map(a => a.key);
+        default:
+            return [];
+    }
+}
+
 async function pickArenas(interaction: ChatInputCommandInteraction, label: string): Promise<string[] | null> {
-    const options = ALL_ARENAS.map(a => ({
-        label: a.display,
-        description: a.group,
-        value: a.key,
-    }));
+    const options = [
+        { label: 'All Strike arenas', description: 'Fieldhouse + Strike LE', value: 'all-strike', emoji: '⚡' },
+        { label: 'Strike Fieldhouse', description: 'Fieldhouse Strike arenas', value: 'all-fieldhouse', emoji: '🏟️' },
+        { label: 'Strike LE', description: 'Strike LE ranked arenas', value: 'all-strike-le', emoji: '🎯' },
+        { label: 'Driftball 3v3', description: '3v3 Driftball arenas', value: 'all-driftball-3v3', emoji: '🏀' },
+        { label: 'Driftball 4v4', description: '4v4 Driftball arenas', value: 'all-driftball-4v4', emoji: '🏀' },
+        { label: 'Z Drift', description: 'Z Drift arenas', value: 'all-z-drift', emoji: '🌀' },
+        { label: 'Driftblitz', description: 'Driftblitz arenas', value: 'all-driftblitz', emoji: '⚡' },
+        { label: 'Select all available arenas', description: 'Choose every known arena in the list', value: 'all-known', emoji: '🌍' },
+        { label: 'Enter custom arena keys', description: 'Type any arena keys supported by the station config', value: 'custom', emoji: '✍️' },
+    ];
 
     const row = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
         new StringSelectMenuBuilder()
             .setCustomId('arena_select')
-            .setPlaceholder('Select arenas...')
+            .setPlaceholder('Choose an arena category...')
             .setMinValues(1)
-            .setMaxValues(ALL_ARENAS.length)
+            .setMaxValues(Math.min(25, options.length))
             .addOptions(options)
     );
 
     const embed = new EmbedBuilder()
         .setTitle('🎯 Select Arenas')
-        .setDescription(`${label}\n\nChoose which arenas to whitelist (select multiple, or choose them all).`)
+        .setDescription(`${label}\n\nPick a category such as Strike, Driftball, Z Drift, or Driftblitz, or enter specific arena keys manually.`)
         .setColor('#5865F2')
-        .setFooter({ text: `${ALL_ARENAS.length} arenas available` })
+        .setFooter({ text: `${ALL_ARENAS.length} known arenas available` })
         .setTimestamp();
 
     await interaction.editReply({ embeds: [embed], components: [row] });
@@ -238,8 +302,44 @@ async function pickArenas(interaction: ChatInputCommandInteraction, label: strin
             time: 60_000,
         }) as StringSelectMenuInteraction;
 
+        const selectedValues = select.values;
+        const categoryArenaKeys = selectedValues.flatMap(getCategoryArenaKeys);
+
+        if (selectedValues.includes('custom')) {
+            await select.deferUpdate();
+
+            const modal = new ModalBuilder()
+                .setCustomId('arena_keys_modal')
+                .setTitle('Arena Keys')
+                .addComponents(
+                    new ActionRowBuilder<TextInputBuilder>().addComponents(
+                        new TextInputBuilder()
+                            .setCustomId('arena_keys')
+                            .setLabel('Arena keys (comma or newline separated)')
+                            .setStyle(TextInputStyle.Paragraph)
+                            .setPlaceholder('fieldhouse_03, driftplexsoccerwestback')
+                            .setRequired(true)
+                            .setMaxLength(2000)
+                    )
+                );
+
+            await select.showModal(modal);
+
+            const modalSubmit = await interaction.awaitModalSubmit({
+                filter: (i) => i.customId === 'arena_keys_modal' && i.user.id === interaction.user.id,
+                time: 120_000,
+            });
+
+            const raw = modalSubmit.fields.getTextInputValue('arena_keys');
+            const arenaKeys = parseArenaKeys(raw);
+            await modalSubmit.deferUpdate();
+
+            const combinedArenaKeys = [...new Set([...categoryArenaKeys, ...arenaKeys])];
+            return combinedArenaKeys.length > 0 ? combinedArenaKeys : null;
+        }
+
         await select.deferUpdate();
-        return select.values;
+        return categoryArenaKeys.length > 0 ? [...new Set(categoryArenaKeys)] : null;
     } catch {
         await interaction.editReply({ components: [] });
         return null;
@@ -268,10 +368,15 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
         return;
     }
 
+    const teamMode = await pickTeamMode(interaction);
+    if (teamMode === null) return;
+
     const red = await pickTeamPlayers(interaction, fleetId, 'Red');
     if (red === null) return;
 
-    const blue = await pickTeamPlayers(interaction, fleetId, 'Blue', red.players);
+    const blue = teamMode === 'same'
+        ? { players: red.players, label: `Same as Red (${red.players.length} players)` }
+        : await pickTeamPlayers(interaction, fleetId, 'Blue');
     if (blue === null) return;
 
     if (red.players.length === 0 && blue.players.length === 0) {
