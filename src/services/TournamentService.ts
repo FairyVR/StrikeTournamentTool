@@ -1,3 +1,6 @@
+// Thin wrapper preserved for backward compatibility with existing whitelist commands.
+// The real tournament logic now lives in TournamentEngine.
+
 export interface WhitelistState {
     stationId: string;
     stationName: string;

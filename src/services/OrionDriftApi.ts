@@ -283,6 +283,9 @@ export async function setWhitelist(
             payload[`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.team1whitelist`] = WHITELIST_PREFIX + bluePlayers.join(',');
         }
 
+        payload[`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.busemaxteamsize`] = 'true';
+        payload[`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.maxteamsize`] = '2';
+
         try {
             const response = await makeRequest(configUrl, {
                 method: 'POST',
@@ -338,6 +341,8 @@ export async function clearWhitelist(
             [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.busebestof`]: 'false',
             [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.roundspermatch`]: '1',
             [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.timebetweenrounds`]: '10',
+            [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.busemaxteamsize`]: 'false',
+            [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.maxteamsize`]: '0',
         };
 
         try {
@@ -461,6 +466,99 @@ export async function clearAllWhitelists(): Promise<{ stationName: string; resul
     }
 
     return allResults;
+}
+
+// ── Server Events (Score Detection) ────────────────────────────────────
+
+export interface ServerEvent {
+    event_id?: string;
+    slot_id: string; // arena key
+    event_trigger: string; // 'team0 match win' | 'team1 match win' | etc
+    timestamp?: string;
+    [key: string]: any;
+}
+
+export async function fetchServerEvents(
+    stationId: string,
+    eventType: string = 'gamemode_stopped',
+    pageSize: number = 200,
+): Promise<ServerEvent[]> {
+    if (!isConfigured()) {
+        console.log(`[OrionDriftApi] [MOCK] Fetching server events for station ${stationId}`);
+        return [];
+    }
+
+    const url = `${API_BASE}/stations/${stationId}/server_events?event_type=${eventType}&page_size=${pageSize}`;
+
+    try {
+        const response = await makeRequest(url, {
+            headers: { 'x-api-key': API_KEY },
+        });
+
+        if (!response.ok) {
+            console.error(`[OrionDriftApi] Failed to fetch server events: ${response.status}`);
+            return [];
+        }
+
+        const data = await response.json();
+        const events = Array.isArray(data) ? data :
+            data.events ?? data.results ?? data.items ?? [];
+
+        return events;
+    } catch (err: any) {
+        console.error('[OrionDriftApi] Error fetching server events:', err?.message);
+        return [];
+    }
+}
+
+// ── Configure Arena for Tournament Match ───────────────────────────────
+
+export async function configureArenaForMatch(
+    stationId: string,
+    arenaKey: string,
+    team0Players: string[],
+    team1Players: string[],
+): Promise<boolean> {
+    if (!isConfigured()) {
+        console.log(`[OrionDriftApi] [MOCK] Configuring arena ${arenaKey} for match: ${team0Players.join(',')} vs ${team1Players.join(',')}`);
+        return true;
+    }
+
+    const configUrl = `${API_BASE}/stations/${stationId}/config?include_fleet_config=true&include_event_config=false`;
+    const team0Whitelist = WHITELIST_PREFIX + team0Players.join(',');
+    const team1Whitelist = WHITELIST_PREFIX + team1Players.join(',');
+
+    const payload: Record<string, string> = {
+        [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.buseteam0whitelist`]: 'true',
+        [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.team0whitelist`]: team0Whitelist,
+        [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.buseteam1whitelist`]: 'true',
+        [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.team1whitelist`]: team1Whitelist,
+        [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.busemaxteamsize`]: 'true',
+        [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.maxteamsize`]: '2',
+    };
+
+    try {
+        const response = await makeRequest(configUrl, {
+            method: 'POST',
+            headers: {
+                'x-api-key': API_KEY,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(payload),
+        });
+
+        if (!response.ok) {
+            const errText = await response.text();
+            console.error(`[OrionDriftApi] Failed to configure arena ${arenaKey}: ${response.status} ${errText}`);
+            return false;
+        }
+
+        console.log(`[OrionDriftApi] Configured arena ${arenaKey} for match (${team0Players.length}v${team1Players.length})`);
+        return true;
+    } catch (err: any) {
+        console.error(`[OrionDriftApi] Error configuring arena ${arenaKey}:`, err?.message);
+        return false;
+    }
 }
 
 function getMockStations(): StationInfo[] {

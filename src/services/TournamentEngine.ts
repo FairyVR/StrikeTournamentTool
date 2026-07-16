@@ -1,0 +1,504 @@
+import { Client, TextChannel } from 'discord.js';
+import { DatabaseService, TournamentRow, TeamRow, MatchRow } from './Database';
+import * as Challonge from './ChallongeService';
+import {
+    configureArenaForMatch,
+    clearWhitelist,
+} from './OrionDriftApi';
+import {
+    buildMatchFoundEmbed,
+    buildMatchResultEmbed,
+    buildChampionEmbed,
+    buildRegistrationEmbed,
+    buildRegistrationButtons,
+} from '../utils/embeds';
+
+export class TournamentEngine {
+    constructor(
+        private db: DatabaseService,
+        private client: Client,
+    ) {}
+
+    // ── Tournament Lifecycle ───────────────────────────────────────────
+
+    async createTournament(name: string, bestOf: number, createdBy: string): Promise<TournamentRow> {
+        // Create on Challonge
+        const challonge = await Challonge.createTournament(name);
+
+        // Create in DB
+        const tournament = this.db.createTournament(name, bestOf, createdBy);
+        this.db.updateTournamentChallonge(tournament.id, challonge.id, challonge.full_challonge_url);
+
+        console.log(`[TournamentEngine] Created tournament "${name}" (ID: ${tournament.id}, Challonge: ${challonge.id})`);
+        return this.db.getTournament(tournament.id)!;
+    }
+
+    async openRegistration(tournamentId: number, channel: TextChannel): Promise<void> {
+        const tournament = this.db.getTournament(tournamentId);
+        if (!tournament) throw new Error('Tournament not found');
+
+        this.db.updateTournamentStatus(tournamentId, 'registration');
+
+        const teams = this.db.getTeamsByTournament(tournamentId);
+        const embed = buildRegistrationEmbed(this.db.getTournament(tournamentId)!, teams);
+        const buttons = buildRegistrationButtons();
+
+        const message = await channel.send({ embeds: [embed], components: [buttons] });
+        this.db.updateTournamentRegistration(tournamentId, channel.id, message.id);
+
+        console.log(`[TournamentEngine] Opened registration for "${tournament.name}" in #${channel.name}`);
+    }
+
+    async updateRegistrationEmbed(tournamentId: number): Promise<void> {
+        const tournament = this.db.getTournament(tournamentId);
+        if (!tournament?.registration_channel_id || !tournament?.registration_message_id) return;
+        // Never re-render the open state over a finalized message
+        if (tournament.status !== 'registration') return;
+
+        try {
+            const channel = await this.client.channels.fetch(tournament.registration_channel_id) as TextChannel;
+            if (!channel) return;
+
+            const message = await channel.messages.fetch(tournament.registration_message_id);
+            if (!message) return;
+
+            const teams = this.db.getTeamsByTournament(tournamentId);
+            const embed = buildRegistrationEmbed(this.db.getTournament(tournamentId)!, teams);
+            const buttons = buildRegistrationButtons();
+
+            await message.edit({ embeds: [embed], components: [buttons] });
+        } catch (err) {
+            console.error('[TournamentEngine] Failed to update registration embed:', err);
+        }
+    }
+
+    async closeRegistration(tournamentId: number): Promise<void> {
+        const tournament = this.db.getTournament(tournamentId);
+        if (!tournament) throw new Error('Tournament not found');
+
+        // Remove incomplete teams and tell their creators — otherwise they
+        // believe they're registered and find out at bracket time
+        const openTeams = this.db.getOpenTeams(tournamentId);
+        for (const team of openTeams) {
+            this.db.deleteTeam(team.id);
+            await this.notifyUser(
+                team.player1_discord_id,
+                `⚠️ Registration for **${tournament.name}** has closed and your team **${team.team_name}** ` +
+                `didn't find a partner, so it was removed from the tournament. Catch the next one!`,
+            );
+        }
+
+        // 'closed' blocks further signups/withdrawals (getRegistrationTournament
+        // only matches 'registration'); 'active' comes with /tournament start
+        this.db.updateTournamentStatus(tournamentId, 'closed');
+        await this.finalizeRegistrationMessage(tournamentId, 'closed');
+        console.log(`[TournamentEngine] Closed registration for "${tournament.name}" (${openTeams.length} incomplete teams removed)`);
+    }
+
+    /**
+     * Puts the public registration message into a terminal state:
+     * status note in the embed, buttons removed.
+     */
+    async finalizeRegistrationMessage(tournamentId: number, state: 'closed' | 'live' | 'cancelled'): Promise<void> {
+        const tournament = this.db.getTournament(tournamentId);
+        if (!tournament?.registration_channel_id || !tournament?.registration_message_id) return;
+
+        const notes: Record<typeof state, string> = {
+            closed: '🔒 Registration is closed. The bracket starts soon!',
+            live: tournament.challonge_url
+                ? `🔴 The bracket is live! [Follow it on Challonge](${tournament.challonge_url})`
+                : '🔴 The bracket is live!',
+            cancelled: '❌ This tournament was cancelled.',
+        };
+
+        try {
+            const channel = await this.client.channels.fetch(tournament.registration_channel_id) as TextChannel;
+            if (!channel) return;
+
+            const message = await channel.messages.fetch(tournament.registration_message_id);
+            if (!message) return;
+
+            const teams = this.db.getTeamsByTournament(tournamentId);
+            const embed = buildRegistrationEmbed(tournament, teams, { closed: true, note: notes[state] });
+
+            await message.edit({ embeds: [embed], components: [] });
+        } catch (err) {
+            console.error('[TournamentEngine] Failed to finalize registration message:', err);
+        }
+    }
+
+    async startTournament(
+        tournamentId: number,
+        stationId: string,
+        stationName: string,
+        arenaKeys: string[],
+        resultsChannel: TextChannel,
+    ): Promise<void> {
+        const tournament = this.db.getTournament(tournamentId);
+        if (!tournament) throw new Error('Tournament not found');
+
+        const teams = this.db.getFullTeams(tournamentId);
+        if (teams.length < 2) throw new Error('Need at least 2 full teams to start');
+
+        // Update station info
+        this.db.updateTournamentStation(tournamentId, stationId, stationName, arenaKeys);
+        this.db.updateTournamentResultsChannel(tournamentId, resultsChannel.id);
+
+        // Add participants to Challonge
+        const teamNames = teams.map(t => t.team_name);
+        const participants = await Challonge.addParticipants(tournament.challonge_id!, teamNames);
+
+        // Map Challonge participant IDs to teams
+        for (let i = 0; i < teams.length && i < participants.length; i++) {
+            this.db.setTeamChallongeId(teams[i].id, participants[i].id);
+        }
+
+        // Start the tournament on Challonge
+        await Challonge.startTournament(tournament.challonge_id!);
+
+        // Update status
+        this.db.updateTournamentStatus(tournamentId, 'active');
+
+        // Sync matches from Challonge
+        await this.syncMatchesFromChallonge(tournamentId);
+
+        // Assign first round matches to arenas
+        await this.assignPendingMatches(tournamentId);
+
+        // Registration message → "bracket live" state, buttons removed
+        await this.finalizeRegistrationMessage(tournamentId, 'live');
+
+        console.log(`[TournamentEngine] Started tournament "${tournament.name}" with ${teams.length} teams on ${stationName}`);
+    }
+
+    async pauseTournament(tournamentId: number): Promise<void> {
+        this.db.updateTournamentStatus(tournamentId, 'paused');
+        console.log(`[TournamentEngine] Paused tournament ${tournamentId}`);
+    }
+
+    async resumeTournament(tournamentId: number): Promise<void> {
+        this.db.updateTournamentStatus(tournamentId, 'active');
+        console.log(`[TournamentEngine] Resumed tournament ${tournamentId}`);
+    }
+
+    async cancelTournament(tournamentId: number): Promise<void> {
+        const tournament = this.db.getTournament(tournamentId);
+        if (!tournament) throw new Error('Tournament not found');
+
+        // Clear all arena whitelists
+        if (tournament.station_id) {
+            const reservations = this.db.getReservationsByTournament(tournamentId);
+            for (const res of reservations) {
+                await clearWhitelist(tournament.station_id, tournament.station_name ?? '', [res.arena_key]);
+            }
+        }
+
+        // Release all arenas
+        this.db.releaseAllArenas(tournamentId);
+
+        // Delete from Challonge
+        if (tournament.challonge_id) {
+            try {
+                await Challonge.deleteTournament(tournament.challonge_id);
+            } catch (err) {
+                console.error('[TournamentEngine] Failed to delete Challonge tournament:', err);
+            }
+        }
+
+        this.db.updateTournamentStatus(tournamentId, 'cancelled');
+        await this.finalizeRegistrationMessage(tournamentId, 'cancelled');
+        console.log(`[TournamentEngine] Cancelled tournament "${tournament.name}"`);
+    }
+
+    // ── Match Management ───────────────────────────────────────────────
+
+    async syncMatchesFromChallonge(tournamentId: number): Promise<void> {
+        const tournament = this.db.getTournament(tournamentId);
+        if (!tournament?.challonge_id) return;
+
+        const challongeMatches = await Challonge.getMatches(tournament.challonge_id);
+
+        for (const cm of challongeMatches) {
+            const existing = this.db.getMatchByChallongeId(tournamentId, cm.id);
+            if (existing) continue;
+
+            // Resolve team IDs
+            const team1 = cm.player1_id ? this.db.getTeamByChallongeId(tournamentId, cm.player1_id) : null;
+            const team2 = cm.player2_id ? this.db.getTeamByChallongeId(tournamentId, cm.player2_id) : null;
+
+            this.db.createMatch(
+                tournamentId,
+                cm.id,
+                cm.round,
+                team1?.id ?? null,
+                team2?.id ?? null,
+            );
+        }
+    }
+
+    async assignPendingMatches(tournamentId: number): Promise<void> {
+        const tournament = this.db.getTournament(tournamentId);
+        if (!tournament?.station_id || !tournament.arena_keys) return;
+
+        const arenaKeys: string[] = JSON.parse(tournament.arena_keys);
+        const pendingMatches = this.db.getPendingMatches(tournamentId);
+
+        for (const match of pendingMatches) {
+            // Find an available arena
+            const availableArena = this.getNextAvailableArena(arenaKeys);
+            if (!availableArena) {
+                console.log('[TournamentEngine] No available arenas for pending matches');
+                break;
+            }
+
+            await this.assignMatchToArena(match, tournament, availableArena);
+        }
+    }
+
+    getNextAvailableArena(arenaKeys: string[]): string | null {
+        for (const key of arenaKeys) {
+            const reservation = this.db.getArenaReservation(key);
+            if (!reservation) return key;
+        }
+        return null;
+    }
+
+    async assignMatchToArena(match: MatchRow, tournament: TournamentRow, arenaKey: string): Promise<void> {
+        const team1 = this.db.getTeam(match.team1_id!);
+        const team2 = this.db.getTeam(match.team2_id!);
+        if (!team1 || !team2) return;
+
+        // Get Meta usernames
+        const p1a = this.db.getPlayer(team1.player1_discord_id);
+        const p1b = team1.player2_discord_id ? this.db.getPlayer(team1.player2_discord_id) : null;
+        const p2a = this.db.getPlayer(team2.player1_discord_id);
+        const p2b = team2.player2_discord_id ? this.db.getPlayer(team2.player2_discord_id) : null;
+
+        if (!p1a || !p2a) {
+            console.error(`[TournamentEngine] Missing player data for match ${match.id}`);
+            return;
+        }
+
+        const team0Players = [p1a.meta_username, ...(p1b ? [p1b.meta_username] : [])];
+        const team1Players = [p2a.meta_username, ...(p2b ? [p2b.meta_username] : [])];
+
+        // Set whitelist on the arena
+        const success = await configureArenaForMatch(
+            tournament.station_id!,
+            arenaKey,
+            team0Players,
+            team1Players,
+        );
+
+        if (!success) {
+            console.error(`[TournamentEngine] Failed to whitelist arena ${arenaKey} for match ${match.id}`);
+            return;
+        }
+
+        // Reserve arena and update match
+        this.db.reserveArena(arenaKey, match.id, tournament.id);
+        this.db.assignMatchArena(match.id, arenaKey);
+        this.db.updateMatchStatus(match.id, 'active');
+
+        const allPlayerIds = [
+            team1.player1_discord_id,
+            team1.player2_discord_id,
+            team2.player1_discord_id,
+            team2.player2_discord_id,
+        ].filter(Boolean) as string[];
+
+        // Post match found embed, pinging all players — DMs alone are
+        // unreliable (many users have server DMs disabled)
+        if (tournament.results_channel_id) {
+            try {
+                const channel = await this.client.channels.fetch(tournament.results_channel_id) as TextChannel;
+                if (channel) {
+                    const embed = buildMatchFoundEmbed(
+                        match.id,
+                        team1,
+                        team2,
+                        arenaKey,
+                        team0Players,
+                        team1Players,
+                        tournament.best_of,
+                    );
+                    await channel.send({
+                        content: allPlayerIds.map(id => `<@${id}>`).join(' '),
+                        embeds: [embed],
+                    });
+                }
+            } catch (err) {
+                console.error('[TournamentEngine] Failed to post match found embed:', err);
+            }
+        }
+
+        // DM all players as a secondary notification
+        for (const discordId of allPlayerIds) {
+            await this.notifyUser(
+                discordId,
+                `⚔️ **Your match is ready!**\n\n` +
+                `**${team1.team_name}** vs **${team2.team_name}**\n` +
+                `Arena: **${arenaKey}**\n\n` +
+                `Head to the arena — the bot will detect the result automatically!`,
+            );
+        }
+
+        console.log(`[TournamentEngine] Assigned match ${match.id} (${team1.team_name} vs ${team2.team_name}) to arena ${arenaKey}`);
+    }
+
+    // ── Score Processing ───────────────────────────────────────────────
+
+    async processMatchResult(
+        tournamentId: number,
+        matchId: number,
+        winnerTeamId: number,
+        scoresCsv: string,
+    ): Promise<void> {
+        const tournament = this.db.getTournament(tournamentId);
+        const match = this.db.getMatch(matchId);
+        if (!tournament || !match) return;
+
+        const winnerTeam = this.db.getTeam(winnerTeamId)!;
+        const loserTeamId = match.team1_id === winnerTeamId ? match.team2_id! : match.team1_id!;
+        const loserTeam = this.db.getTeam(loserTeamId)!;
+
+        // Update match in DB
+        this.db.updateMatchResult(matchId, winnerTeamId, scoresCsv);
+
+        // Clear arena whitelist
+        if (match.arena_key && tournament.station_id) {
+            await clearWhitelist(tournament.station_id, tournament.station_name ?? '', [match.arena_key]);
+            this.db.releaseArena(match.arena_key);
+        }
+
+        // Report to Challonge
+        if (tournament.challonge_id && match.challonge_match_id && winnerTeam.challonge_participant_id) {
+            try {
+                await Challonge.reportMatchResult(
+                    tournament.challonge_id,
+                    match.challonge_match_id,
+                    winnerTeam.challonge_participant_id,
+                    scoresCsv,
+                );
+            } catch (err) {
+                console.error('[TournamentEngine] Failed to report to Challonge:', err);
+            }
+        }
+
+        // Post result embed
+        if (tournament.results_channel_id) {
+            try {
+                const channel = await this.client.channels.fetch(tournament.results_channel_id) as TextChannel;
+                if (channel) {
+                    const embed = buildMatchResultEmbed(winnerTeam, loserTeam, scoresCsv, match.arena_key ?? '', matchId);
+                    await channel.send({ embeds: [embed] });
+                }
+            } catch (err) {
+                console.error('[TournamentEngine] Failed to post result embed:', err);
+            }
+        }
+
+        console.log(`[TournamentEngine] Match ${matchId} complete: ${winnerTeam.team_name} defeats ${loserTeam.team_name} (${scoresCsv})`);
+
+        // Sync new matches from Challonge (bracket advancement creates new open matches)
+        await this.syncMatchesFromChallonge(tournamentId);
+
+        // Check if tournament is complete
+        const allMatches = await Challonge.getMatches(tournament.challonge_id!);
+        const openMatches = allMatches.filter(m => m.state === 'open' || m.state === 'pending');
+
+        if (openMatches.length === 0) {
+            // Tournament complete!
+            await this.completeTournament(tournamentId);
+        } else {
+            // Update local match data with newly resolved team assignments
+            for (const cm of allMatches) {
+                if (cm.state === 'open' && cm.player1_id && cm.player2_id) {
+                    const localMatch = this.db.getMatchByChallongeId(tournamentId, cm.id);
+                    if (localMatch && (!localMatch.team1_id || !localMatch.team2_id)) {
+                        const t1 = this.db.getTeamByChallongeId(tournamentId, cm.player1_id);
+                        const t2 = this.db.getTeamByChallongeId(tournamentId, cm.player2_id);
+                        if (t1 && t2) {
+                            this.db.updateMatchTeams(localMatch.id, t1.id, t2.id);
+                        }
+                    }
+                }
+            }
+
+            // Assign any newly available matches to arenas
+            await this.assignPendingMatches(tournamentId);
+        }
+    }
+
+    async completeTournament(tournamentId: number): Promise<void> {
+        const tournament = this.db.getTournament(tournamentId);
+        if (!tournament) return;
+
+        // Finalize on Challonge
+        if (tournament.challonge_id) {
+            try {
+                await Challonge.finalizeTournament(tournament.challonge_id);
+            } catch (err) {
+                console.error('[TournamentEngine] Failed to finalize on Challonge:', err);
+            }
+        }
+
+        this.db.updateTournamentStatus(tournamentId, 'completed');
+
+        // Try to determine champion from Challonge standings
+        if (tournament.results_channel_id) {
+            try {
+                const participants = await Challonge.getParticipants(tournament.challonge_id!);
+                const champion = participants.find(p => p.final_rank === 1);
+                const runnerUp = participants.find(p => p.final_rank === 2);
+
+                const teams = this.db.getTeamsByTournament(tournamentId);
+                const championTeam = champion ? teams.find(t => t.challonge_participant_id === champion.id) : teams[0];
+                const runnerUpTeam = runnerUp ? teams.find(t => t.challonge_participant_id === runnerUp.id) : undefined;
+
+                if (championTeam) {
+                    const channel = await this.client.channels.fetch(tournament.results_channel_id) as TextChannel;
+                    if (channel) {
+                        const embed = buildChampionEmbed(
+                            this.db.getTournament(tournamentId)!,
+                            championTeam,
+                            runnerUpTeam,
+                        );
+                        await channel.send({ embeds: [embed] });
+                    }
+                }
+            } catch (err) {
+                console.error('[TournamentEngine] Failed to post champion embed:', err);
+            }
+        }
+
+        // Release all arenas
+        this.db.releaseAllArenas(tournamentId);
+
+        // Clear all whitelists
+        if (tournament.station_id && tournament.arena_keys) {
+            const arenaKeys: string[] = JSON.parse(tournament.arena_keys);
+            await clearWhitelist(tournament.station_id, tournament.station_name ?? '', arenaKeys);
+        }
+
+        console.log(`[TournamentEngine] Tournament "${tournament.name}" completed!`);
+    }
+
+    private async notifyUser(discordId: string, message: string): Promise<void> {
+        try {
+            const user = await this.client.users.fetch(discordId);
+            await user.send(message);
+        } catch (err) {
+            console.error(`[TournamentEngine] Failed to DM ${discordId}:`, err);
+        }
+    }
+
+    // ── Force Result (Staff Override) ──────────────────────────────────
+
+    async forceResult(matchId: number, winnerTeamId: number): Promise<void> {
+        const match = this.db.getMatch(matchId);
+        if (!match) throw new Error('Match not found');
+
+        await this.processMatchResult(match.tournament_id, matchId, winnerTeamId, '1-0');
+    }
+}

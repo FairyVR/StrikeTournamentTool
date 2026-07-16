@@ -1,0 +1,493 @@
+import {
+    SlashCommandBuilder,
+    ChatInputCommandInteraction,
+    EmbedBuilder,
+    TextChannel,
+    ActionRowBuilder,
+    ButtonBuilder,
+    ButtonStyle,
+    ButtonInteraction,
+    ComponentType,
+} from 'discord.js';
+import { isStaff } from '../services/StaffService';
+import { TournamentClient } from '../index';
+import { pickStation } from '../utils/station-picker';
+import { pickArenas } from '../utils/arena-picker';
+import { buildTournamentStatusEmbed } from '../utils/embeds';
+
+export const data = new SlashCommandBuilder()
+    .setName('tournament')
+    .setDescription('Manage tournaments (staff only)')
+    .addSubcommand(sub =>
+        sub.setName('create')
+            .setDescription('Create a new tournament')
+            .addStringOption(opt => opt.setName('name').setDescription('Tournament name').setRequired(true))
+            .addIntegerOption(opt =>
+                opt.setName('best_of')
+                    .setDescription('Best of N per match (default: 3)')
+                    .addChoices(
+                        { name: 'Best of 1', value: 1 },
+                        { name: 'Best of 3', value: 3 },
+                        { name: 'Best of 5', value: 5 },
+                    )
+                    .setRequired(false)
+            )
+    )
+    .addSubcommand(sub =>
+        sub.setName('open')
+            .setDescription('Open tournament registration in this channel')
+            .addIntegerOption(opt => opt.setName('tournament').setDescription('Tournament ID').setRequired(false))
+    )
+    .addSubcommand(sub =>
+        sub.setName('close')
+            .setDescription('Close tournament registration')
+            .addIntegerOption(opt => opt.setName('tournament').setDescription('Tournament ID').setRequired(false))
+    )
+    .addSubcommand(sub =>
+        sub.setName('start')
+            .setDescription('Start the tournament (generates bracket, assigns arenas)')
+            .addIntegerOption(opt => opt.setName('tournament').setDescription('Tournament ID').setRequired(false))
+    )
+    .addSubcommand(sub =>
+        sub.setName('pause')
+            .setDescription('Pause the tournament (stops score polling)')
+            .addIntegerOption(opt => opt.setName('tournament').setDescription('Tournament ID').setRequired(false))
+    )
+    .addSubcommand(sub =>
+        sub.setName('resume')
+            .setDescription('Resume a paused tournament')
+            .addIntegerOption(opt => opt.setName('tournament').setDescription('Tournament ID').setRequired(false))
+    )
+    .addSubcommand(sub =>
+        sub.setName('cancel')
+            .setDescription('Cancel the tournament')
+            .addIntegerOption(opt => opt.setName('tournament').setDescription('Tournament ID').setRequired(false))
+    )
+    .addSubcommand(sub =>
+        sub.setName('status')
+            .setDescription('View tournament status')
+            .addIntegerOption(opt => opt.setName('tournament').setDescription('Tournament ID').setRequired(false))
+    )
+    .addSubcommand(sub =>
+        sub.setName('list')
+            .setDescription('List all tournaments')
+    );
+
+export async function execute(interaction: ChatInputCommandInteraction): Promise<void> {
+    const client = interaction.client as TournamentClient;
+    const member = interaction.guild?.members.cache.get(interaction.user.id);
+
+    const authorized = await isStaff(interaction.user.id, member);
+    if (!authorized) {
+        await interaction.reply({ content: '❌ You do not have permission to use this command.', ephemeral: true });
+        return;
+    }
+
+    const subcommand = interaction.options.getSubcommand();
+
+    switch (subcommand) {
+        case 'create': return handleCreate(interaction, client);
+        case 'open': return handleOpen(interaction, client);
+        case 'close': return handleClose(interaction, client);
+        case 'start': return handleStart(interaction, client);
+        case 'pause': return handlePause(interaction, client);
+        case 'resume': return handleResume(interaction, client);
+        case 'cancel': return handleCancel(interaction, client);
+        case 'status': return handleStatus(interaction, client);
+        case 'list': return handleList(interaction, client);
+    }
+}
+
+// ── /tournament create ─────────────────────────────────────────────────
+
+async function handleCreate(interaction: ChatInputCommandInteraction, client: TournamentClient): Promise<void> {
+    const name = interaction.options.getString('name', true);
+    const bestOf = interaction.options.getInteger('best_of') ?? 3;
+
+    await interaction.deferReply({ ephemeral: true });
+
+    try {
+        const tournament = await client.engine.createTournament(name, bestOf, interaction.user.id);
+
+        const embed = new EmbedBuilder()
+            .setTitle('✅ Tournament Created')
+            .setColor('#00FF7F')
+            .addFields(
+                { name: 'Name', value: tournament.name, inline: true },
+                { name: 'Format', value: `Double Elimination • 2v2 • Bo${tournament.best_of}`, inline: true },
+                { name: 'ID', value: `${tournament.id}`, inline: true },
+            )
+            .setDescription(
+                tournament.challonge_url
+                    ? `[🔗 Challonge Bracket](${tournament.challonge_url})`
+                    : 'Challonge bracket created.'
+            )
+            .setFooter({ text: 'Use /tournament open to start registration' })
+            .setTimestamp();
+
+        await interaction.editReply({ embeds: [embed] });
+    } catch (err: any) {
+        await interaction.editReply(`❌ Failed to create tournament: ${err.message}`);
+    }
+}
+
+// ── /tournament open ───────────────────────────────────────────────────
+
+async function handleOpen(interaction: ChatInputCommandInteraction, client: TournamentClient): Promise<void> {
+    await interaction.deferReply({ ephemeral: true });
+
+    const tournament = await resolveTournament(interaction, client);
+    if (!tournament) return;
+
+    if (tournament.status !== 'draft' && tournament.status !== 'registration' && tournament.status !== 'closed') {
+        await interaction.editReply(`❌ Tournament "${tournament.name}" is in **${tournament.status}** state and cannot open registration.`);
+        return;
+    }
+
+    const channel = interaction.channel as TextChannel;
+    if (!channel) {
+        await interaction.editReply('❌ This command must be used in a text channel.');
+        return;
+    }
+
+    try {
+        await client.engine.openRegistration(tournament.id, channel);
+        await interaction.editReply(`✅ Registration opened for **${tournament.name}** in <#${channel.id}>.`);
+    } catch (err: any) {
+        await interaction.editReply(`❌ Failed to open registration: ${err.message}`);
+    }
+}
+
+// ── /tournament close ──────────────────────────────────────────────────
+
+async function handleClose(interaction: ChatInputCommandInteraction, client: TournamentClient): Promise<void> {
+    await interaction.deferReply({ ephemeral: true });
+
+    const tournament = await resolveTournament(interaction, client);
+    if (!tournament) return;
+
+    if (tournament.status !== 'registration') {
+        await interaction.editReply(`❌ Tournament is not in registration phase (current: ${tournament.status}).`);
+        return;
+    }
+
+    await client.engine.closeRegistration(tournament.id);
+
+    const fullTeams = client.database.getFullTeams(tournament.id);
+
+    await interaction.editReply(
+        `✅ Registration closed for **${tournament.name}**.\n` +
+        `**${fullTeams.length}** complete teams ready.\n\n` +
+        `Use \`/tournament start\` to begin the bracket.`
+    );
+}
+
+// ── /tournament start ──────────────────────────────────────────────────
+
+async function handleStart(interaction: ChatInputCommandInteraction, client: TournamentClient): Promise<void> {
+    await interaction.deferReply({ ephemeral: true });
+
+    const tournament = await resolveTournament(interaction, client);
+    if (!tournament) return;
+
+    if (tournament.status !== 'registration' && tournament.status !== 'draft' && tournament.status !== 'closed') {
+        await interaction.editReply(`❌ Tournament is in **${tournament.status}** state and cannot be started.`);
+        return;
+    }
+
+    const fullTeams = client.database.getFullTeams(tournament.id);
+    if (fullTeams.length < 2) {
+        await interaction.editReply(`❌ Need at least 2 full teams to start. Currently: ${fullTeams.length}.`);
+        return;
+    }
+
+    // Close registration first
+    await client.engine.closeRegistration(tournament.id);
+
+    // Pick station
+    const station = await pickStation(interaction, {
+        customId: 'tournament_station_select',
+        title: '🏟️ Select Tournament Station',
+        description: `Pick the station for **${tournament.name}** (${fullTeams.length} teams).`,
+    });
+    if (!station) return;
+
+    // Pick arenas
+    const arenaKeys = await pickArenas(interaction, {
+        customId: 'tournament_arena_select',
+        title: '🏟️ Select Arenas',
+        description: `Pick which arenas to use for matches on **${station.stationName}**.\nMore arenas = more simultaneous matches.`,
+    });
+    if (!arenaKeys) return;
+
+    // Show loading
+    await interaction.editReply({
+        embeds: [
+            new EmbedBuilder()
+                .setTitle('⏳ Starting Tournament...')
+                .setDescription(
+                    `Setting up **${tournament.name}** on **${station.stationName}** with ${arenaKeys.length} arena(s)...\n\n` +
+                    `• Adding ${fullTeams.length} teams to Challonge\n` +
+                    `• Generating bracket\n` +
+                    `• Assigning first-round matches\n` +
+                    `• Whitelisting arenas`
+                )
+                .setColor('#FFA500'),
+        ],
+        components: [],
+    });
+
+    const resultsChannel = interaction.channel as TextChannel;
+
+    try {
+        await client.engine.startTournament(
+            tournament.id,
+            station.stationId,
+            station.stationName,
+            arenaKeys,
+            resultsChannel,
+        );
+
+        // Start score polling
+        if (!client.poller.isRunning()) {
+            client.poller.start();
+        }
+
+        const updatedTournament = client.database.getTournament(tournament.id)!;
+        const activeMatches = client.database.getActiveMatches(tournament.id);
+
+        const embed = new EmbedBuilder()
+            .setTitle('🚀 Tournament Started!')
+            .setColor('#00FF7F')
+            .addFields(
+                { name: 'Name', value: updatedTournament.name, inline: true },
+                { name: 'Teams', value: `${fullTeams.length}`, inline: true },
+                { name: 'Station', value: station.stationName, inline: true },
+                { name: 'Arenas', value: `${arenaKeys.length}`, inline: true },
+                { name: 'Active Matches', value: `${activeMatches.length}`, inline: true },
+                { name: 'Format', value: `Double Elimination • Bo${updatedTournament.best_of}`, inline: true },
+            )
+            .setDescription(
+                updatedTournament.challonge_url
+                    ? `[🔗 View Bracket on Challonge](${updatedTournament.challonge_url})`
+                    : ''
+            )
+            .setTimestamp();
+
+        await interaction.editReply({ embeds: [embed], components: [] });
+    } catch (err: any) {
+        await interaction.editReply(`❌ Failed to start tournament: ${err.message}`);
+    }
+}
+
+// ── /tournament pause ──────────────────────────────────────────────────
+
+async function handlePause(interaction: ChatInputCommandInteraction, client: TournamentClient): Promise<void> {
+    await interaction.deferReply({ ephemeral: true });
+
+    const tournament = await resolveTournament(interaction, client);
+    if (!tournament) return;
+
+    if (tournament.status !== 'active') {
+        await interaction.editReply(`❌ Tournament is not active (current: ${tournament.status}).`);
+        return;
+    }
+
+    await client.engine.pauseTournament(tournament.id);
+    client.poller.stop();
+
+    await interaction.editReply(`⏸️ **${tournament.name}** has been paused. Score polling stopped.`);
+}
+
+// ── /tournament resume ─────────────────────────────────────────────────
+
+async function handleResume(interaction: ChatInputCommandInteraction, client: TournamentClient): Promise<void> {
+    await interaction.deferReply({ ephemeral: true });
+
+    const tournament = await resolveTournament(interaction, client);
+    if (!tournament) return;
+
+    if (tournament.status !== 'paused') {
+        await interaction.editReply(`❌ Tournament is not paused (current: ${tournament.status}).`);
+        return;
+    }
+
+    await client.engine.resumeTournament(tournament.id);
+    client.poller.start();
+
+    await interaction.editReply(`▶️ **${tournament.name}** has been resumed. Score polling restarted.`);
+}
+
+// ── /tournament cancel ─────────────────────────────────────────────────
+
+async function handleCancel(interaction: ChatInputCommandInteraction, client: TournamentClient): Promise<void> {
+    await interaction.deferReply({ ephemeral: true });
+
+    const tournament = await resolveTournament(interaction, client);
+    if (!tournament) return;
+
+    // Confirmation
+    const confirmRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+            .setCustomId('confirm_cancel_tournament')
+            .setLabel(`Yes, cancel "${tournament.name}"`)
+            .setStyle(ButtonStyle.Danger),
+        new ButtonBuilder()
+            .setCustomId('abort_cancel_tournament')
+            .setLabel('No, keep it')
+            .setStyle(ButtonStyle.Secondary),
+    );
+
+    await interaction.editReply({
+        embeds: [
+            new EmbedBuilder()
+                .setTitle('⚠️ Cancel Tournament?')
+                .setDescription(
+                    `This will:\n` +
+                    `• Clear all arena whitelists\n` +
+                    `• Delete the Challonge bracket\n` +
+                    `• Mark the tournament as cancelled\n\n` +
+                    `**This cannot be undone.**`
+                )
+                .setColor('#E74C3C'),
+        ],
+        components: [confirmRow],
+    });
+
+    try {
+        const btn = await interaction.channel!.awaitMessageComponent({
+            componentType: ComponentType.Button,
+            filter: (i: ButtonInteraction) => i.user.id === interaction.user.id,
+            time: 30_000,
+        }) as ButtonInteraction;
+
+        if (btn.customId === 'abort_cancel_tournament') {
+            await btn.update({
+                embeds: [new EmbedBuilder().setTitle('Cancelled').setColor('#95A5A6').setDescription('Tournament cancellation aborted.')],
+                components: [],
+            });
+            return;
+        }
+
+        await btn.update({
+            embeds: [new EmbedBuilder().setTitle('⏳ Cancelling...').setColor('#FFA500')],
+            components: [],
+        });
+
+        await client.engine.cancelTournament(tournament.id);
+        client.poller.stop();
+
+        await interaction.editReply({
+            embeds: [
+                new EmbedBuilder()
+                    .setTitle('❌ Tournament Cancelled')
+                    .setColor('#E74C3C')
+                    .setDescription(`**${tournament.name}** has been cancelled.`)
+                    .setTimestamp(),
+            ],
+            components: [],
+        });
+    } catch {
+        await interaction.editReply({ components: [] });
+    }
+}
+
+// ── /tournament status ─────────────────────────────────────────────────
+
+async function handleStatus(interaction: ChatInputCommandInteraction, client: TournamentClient): Promise<void> {
+    await interaction.deferReply({ ephemeral: true });
+
+    const tournament = await resolveTournament(interaction, client);
+    if (!tournament) return;
+
+    const teams = client.database.getTeamsByTournament(tournament.id);
+    const allMatches = client.database.getMatchesByTournament(tournament.id);
+    const activeMatches = allMatches.filter(m => m.status === 'active');
+    const completedMatches = allMatches.filter(m => m.status === 'completed');
+
+    const embed = buildTournamentStatusEmbed(
+        tournament,
+        teams.length,
+        activeMatches.length,
+        completedMatches.length,
+        allMatches.length,
+    );
+
+    if (tournament.challonge_url) {
+        embed.setDescription(`[🔗 View Bracket on Challonge](${tournament.challonge_url})`);
+    }
+
+    // Add active match details
+    if (activeMatches.length > 0) {
+        const lines = activeMatches.map(m => {
+            const t1 = m.team1_id ? client.database.getTeam(m.team1_id) : null;
+            const t2 = m.team2_id ? client.database.getTeam(m.team2_id) : null;
+            return `🔴 **${t1?.team_name ?? 'TBD'}** vs **${t2?.team_name ?? 'TBD'}** — ${m.arena_key ?? 'No arena'}`;
+        });
+        embed.addFields({ name: '🔴 Active Matches', value: lines.join('\n'), inline: false });
+    }
+
+    await interaction.editReply({ embeds: [embed] });
+}
+
+// ── /tournament list ───────────────────────────────────────────────────
+
+async function handleList(interaction: ChatInputCommandInteraction, client: TournamentClient): Promise<void> {
+    await interaction.deferReply({ ephemeral: true });
+
+    const tournaments = client.database.getAllTournaments();
+
+    if (tournaments.length === 0) {
+        await interaction.editReply('No tournaments found. Use `/tournament create` to create one.');
+        return;
+    }
+
+    const statusEmoji: Record<string, string> = {
+        draft: '📝',
+        registration: '📋',
+        closed: '🔒',
+        active: '🔴',
+        paused: '⏸️',
+        completed: '✅',
+        cancelled: '❌',
+    };
+
+    const lines = tournaments.slice(0, 20).map(t => {
+        const emoji = statusEmoji[t.status] ?? '❓';
+        const teams = client.database.getTeamsByTournament(t.id).length;
+        return `${emoji} **#${t.id}** ${t.name} — ${t.status.toUpperCase()} — ${teams} teams`;
+    });
+
+    const embed = new EmbedBuilder()
+        .setTitle('📋 All Tournaments')
+        .setColor('#5865F2')
+        .setDescription(lines.join('\n'))
+        .setTimestamp();
+
+    await interaction.editReply({ embeds: [embed] });
+}
+
+// ── Helpers ────────────────────────────────────────────────────────────
+
+async function resolveTournament(interaction: ChatInputCommandInteraction, client: TournamentClient) {
+    const tournamentId = interaction.options.getInteger('tournament');
+
+    let tournament;
+    if (tournamentId) {
+        tournament = client.database.getTournament(tournamentId);
+    } else {
+        tournament = client.database.getActiveTournament();
+        if (!tournament) {
+            // Fall back to most recent draft
+            const all = client.database.getAllTournaments();
+            tournament = all.find(t => t.status === 'draft') ?? all[0];
+        }
+    }
+
+    if (!tournament) {
+        await interaction.editReply('❌ No tournament found. Specify an ID or create one with `/tournament create`.');
+        return null;
+    }
+
+    return tournament;
+}

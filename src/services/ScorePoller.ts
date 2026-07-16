@@ -1,0 +1,124 @@
+import { DatabaseService, TournamentRow } from './Database';
+import { TournamentEngine } from './TournamentEngine';
+import { fetchServerEvents, ServerEvent } from './OrionDriftApi';
+
+const POLL_INTERVAL_MS = 15_000; // 15 seconds, same cadence as ranked bot
+
+export class ScorePoller {
+    private interval: ReturnType<typeof setInterval> | null = null;
+    private readonly EVENT_TTL = 3600_000; // 1 hour
+
+    constructor(
+        private db: DatabaseService,
+        private engine: TournamentEngine,
+    ) {}
+
+    start(): void {
+        if (this.interval) return;
+
+        console.log(`[ScorePoller] Starting poll loop (${POLL_INTERVAL_MS / 1000}s interval)`);
+        this.interval = setInterval(() => this.poll(), POLL_INTERVAL_MS);
+    }
+
+    stop(): void {
+        if (this.interval) {
+            clearInterval(this.interval);
+            this.interval = null;
+            console.log('[ScorePoller] Stopped');
+        }
+    }
+
+    isRunning(): boolean {
+        return this.interval !== null;
+    }
+
+    private async poll(): Promise<void> {
+        try {
+            // Find all active tournaments
+            const tournaments = this.db.getAllTournaments().filter(t => t.status === 'active');
+
+            for (const tournament of tournaments) {
+                await this.pollTournament(tournament);
+            }
+
+            // Clean up old processed events
+            this.db.cleanupProcessedEvents(this.EVENT_TTL);
+        } catch (err) {
+            console.error('[ScorePoller] Error in poll loop:', err);
+        }
+    }
+
+    private async pollTournament(tournament: TournamentRow): Promise<void> {
+        if (!tournament.station_id) return;
+
+        const activeMatches = this.db.getActiveMatches(tournament.id);
+        if (activeMatches.length === 0) return;
+
+        // Fetch server events
+        const events = await fetchServerEvents(tournament.station_id);
+        if (events.length === 0) return;
+
+        for (const event of events) {
+            // Only care about match win events
+            const trigger = event.event_trigger?.toLowerCase() ?? '';
+            if (trigger !== 'team0 match win' && trigger !== 'team1 match win') {
+                continue;
+            }
+
+            const slotId = event.slot_id;
+            if (!slotId) continue;
+
+            // Build a dedup key (persisted in SQLite so it survives restarts)
+            const eventKey = this.buildEventKey(event);
+            if (this.db.hasProcessedEvent(eventKey)) continue;
+
+            // Find matching active match by arena
+            const match = activeMatches.find(m => m.arena_key === slotId);
+            if (!match) continue;
+
+            // Stale-event guard: an event from before this match started
+            // belongs to a previous match on the same arena
+            if (this.isStaleEvent(event, match.started_at)) {
+                this.db.markEventProcessed(eventKey);
+                console.log(`[ScorePoller] Ignoring stale event on arena ${slotId} (predates match ${match.id})`);
+                continue;
+            }
+
+            // Determine winner
+            const winnerTeam = trigger === 'team0 match win' ? 0 : 1;
+            const winnerTeamId = winnerTeam === 0 ? match.team1_id! : match.team2_id!;
+
+            console.log(`[ScorePoller] Detected match result: arena=${slotId}, winner=team${winnerTeam} (ID: ${winnerTeamId})`);
+
+            // Mark as processed
+            this.db.markEventProcessed(eventKey);
+
+            // Process the result
+            try {
+                await this.engine.processMatchResult(
+                    tournament.id,
+                    match.id,
+                    winnerTeamId,
+                    '1-0', // Basic score; the API doesn't give detailed scores
+                );
+            } catch (err) {
+                console.error(`[ScorePoller] Error processing match result for match ${match.id}:`, err);
+            }
+        }
+    }
+
+    private buildEventKey(event: ServerEvent): string {
+        // Use slot_id + trigger + timestamp for dedup
+        const timestamp = event.timestamp ?? event.event_id ?? '';
+        return `${event.slot_id}_${event.event_trigger}_${timestamp}`;
+    }
+
+    /** True when both timestamps parse and the event predates the match start. */
+    private isStaleEvent(event: ServerEvent, matchStartedAt: string | null): boolean {
+        if (!event.timestamp || !matchStartedAt) return false;
+        const eventTime = Date.parse(event.timestamp);
+        const matchStart = Date.parse(matchStartedAt);
+        if (isNaN(eventTime) || isNaN(matchStart)) return false;
+        return eventTime < matchStart;
+    }
+}
