@@ -28,7 +28,8 @@ export function buildRegistrationEmbed(
         : `**Format:** Double Elimination — 2v2\n` +
           `**Best of:** ${tournament.best_of}\n\n` +
           `Sign up below to compete! You need to set your Meta username with \`/set-name\` before registering.\n\n` +
-          `Create a team or join an existing one that needs a partner.`;
+          `Create a team, join one that needs a partner, or invite a friend with \`/signup partner:@friend\`.\n\n` +
+          `❓ New here? Run \`/help\` for a quick guide.`;
 
     const embed = new EmbedBuilder()
         .setTitle(`🏆 ${tournament.name}`)
@@ -126,7 +127,10 @@ export function buildMatchFoundEmbed(
                 inline: true,
             },
         )
-        .setDescription('Head to the arena! The bot will detect the match result automatically.')
+        .setDescription(
+            'Head to the arena! The bot will detect the match result automatically.\n' +
+            '-# Can\'t enter the arena? Your Meta name may not match `/set-name` — tell staff. More: `/help topic:Playing your matches`'
+        )
         .setTimestamp();
 }
 

@@ -16,6 +16,7 @@ It also includes standalone whitelist tools for managing arena access outside of
 
 | Command | Description |
 |---|---|
+| `/help [topic]` | In-Discord guide: signing up, playing matches, teams — plus a staff-only guide for staff. |
 | `/set-name <username>` | Link your Meta (in-game) username — **required before registering**. Must match your in-game name exactly. |
 | `/signup` | Register for the open tournament. Create a team, or join one looking for a partner. |
 | `/signup partner:@friend` | Create a team and send your friend an Accept/Decline invite (they need `/set-name` first). |
