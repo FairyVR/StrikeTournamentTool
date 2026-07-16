@@ -11,9 +11,10 @@ import {
 } from 'discord.js';
 import { isStaff } from '../services/StaffService';
 import { TournamentClient } from '../index';
-import { pickStation } from '../utils/station-picker';
+import { pickFleetAndStation } from '../utils/station-picker';
 import { pickArenas } from '../utils/arena-picker';
 import { buildTournamentStatusEmbed } from '../utils/embeds';
+import { fetchFleets, findConfiguredFleet } from '../services/OrionDriftApi';
 
 export const data = new SlashCommandBuilder()
     .setName('tournament')
@@ -71,6 +72,10 @@ export const data = new SlashCommandBuilder()
     .addSubcommand(sub =>
         sub.setName('list')
             .setDescription('List all tournaments')
+    )
+    .addSubcommand(sub =>
+        sub.setName('fleet-info')
+            .setDescription('Show the configured tournament fleet and its stations')
     );
 
 export async function execute(interaction: ChatInputCommandInteraction): Promise<void> {
@@ -95,6 +100,7 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
         case 'cancel': return handleCancel(interaction, client);
         case 'status': return handleStatus(interaction, client);
         case 'list': return handleList(interaction, client);
+        case 'fleet-info': return handleFleetInfo(interaction);
     }
 }
 
@@ -204,11 +210,10 @@ async function handleStart(interaction: ChatInputCommandInteraction, client: Tou
     // Close registration first
     await client.engine.closeRegistration(tournament.id);
 
-    // Pick station
-    const station = await pickStation(interaction, {
-        customId: 'tournament_station_select',
+    // Pick fleet, then station
+    const station = await pickFleetAndStation(interaction, {
         title: '🏟️ Select Tournament Station',
-        description: `Pick the station for **${tournament.name}** (${fullTeams.length} teams).`,
+        description: `Pick the fleet and station for **${tournament.name}** (${fullTeams.length} teams).`,
     });
     if (!station) return;
 
@@ -465,6 +470,62 @@ async function handleList(interaction: ChatInputCommandInteraction, client: Tour
         .setTimestamp();
 
     await interaction.editReply({ embeds: [embed] });
+}
+
+// ── /tournament fleet-info ─────────────────────────────────────────────
+
+async function handleFleetInfo(interaction: ChatInputCommandInteraction): Promise<void> {
+    await interaction.deferReply({ ephemeral: true });
+
+    try {
+        const fleets = await fetchFleets();
+        const configured = findConfiguredFleet(fleets);
+
+        const embed = new EmbedBuilder()
+            .setTitle('🚢 Tournament Fleet Info')
+            .setColor(configured ? '#00FF7F' : '#E74C3C')
+            .setTimestamp();
+
+        const configuredId = process.env.TOURNAMENT_FLEET_ID || '(not set)';
+
+        if (configured) {
+            const stationLines = configured.stations
+                .sort((a, b) => b.playerCount - a.playerCount)
+                .slice(0, 15)
+                .map(s => `• **${s.stationName}** — ${s.region} • ${s.playerCount} players`);
+
+            embed.setDescription(
+                `Configured fleet: **${configured.fleetName}**\n` +
+                `Fleet ID: \`${configuredId}\``
+            );
+            embed.addFields({
+                name: `🏟️ Online Stations (${configured.stations.length})`,
+                value: stationLines.join('\n') || 'None',
+                inline: false,
+            });
+        } else {
+            embed.setDescription(
+                `⚠️ No online stations found for the configured fleet.\n` +
+                `Fleet ID: \`${configuredId}\`\n\n` +
+                `Either the fleet's stations are offline, or TOURNAMENT_FLEET_ID doesn't match a fleet visible to this API key.`
+            );
+        }
+
+        const others = fleets.filter(f => f !== configured);
+        if (others.length > 0) {
+            const lines = others.slice(0, 15).map(f => `• ${f.fleetName} (${f.stations.length})`);
+            if (others.length > 15) lines.push(`…and ${others.length - 15} more`);
+            embed.addFields({
+                name: `🌐 Other Visible Fleets (${others.length})`,
+                value: lines.join('\n'),
+                inline: false,
+            });
+        }
+
+        await interaction.editReply({ embeds: [embed] });
+    } catch (err: any) {
+        await interaction.editReply(`❌ Failed to fetch fleet info: ${err.message}`);
+    }
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────

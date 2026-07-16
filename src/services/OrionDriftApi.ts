@@ -174,6 +174,36 @@ export async function fetchStations(): Promise<StationInfo[]> {
         .sort((a: StationInfo, b: StationInfo) => b.playerCount - a.playerCount);
 }
 
+export interface FleetInfo {
+    fleetId: string;
+    fleetName: string;
+    stations: StationInfo[];
+}
+
+/** Groups online stations by fleet. Sorted: most stations first. */
+export async function fetchFleets(): Promise<FleetInfo[]> {
+    const stations = await fetchStations();
+    const fleets = new Map<string, FleetInfo>();
+
+    for (const s of stations) {
+        const key = s.fleetId || s.fleetName || 'unknown';
+        const fleet = fleets.get(key) ?? {
+            fleetId: s.fleetId ?? '',
+            fleetName: s.fleetName || '(unnamed fleet)',
+            stations: [],
+        };
+        fleet.stations.push(s);
+        fleets.set(key, fleet);
+    }
+
+    return [...fleets.values()].sort((a, b) => b.stations.length - a.stations.length);
+}
+
+/** The fleet matching TOURNAMENT_FLEET_ID / TOURNAMENT_FLEET_NAME, if visible. */
+export function findConfiguredFleet(fleets: FleetInfo[]): FleetInfo | undefined {
+    return fleets.find(f => f.stations.some(isTournamentFleetStation));
+}
+
 export interface FleetRole {
     roleId: string;
     roleName: string;
