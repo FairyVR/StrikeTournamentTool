@@ -344,6 +344,11 @@ export class TournamentEngine {
 
         if (!success) {
             console.error(`[TournamentEngine] Failed to whitelist arena ${arenaKey} for match ${match.id}`);
+            await this.postToResultsChannel(
+                tournament,
+                `⚠️ Couldn't whitelist ${arenaDisplayName(arenaKey)} for **${team1.team_name}** vs **${team2.team_name}** (match ${match.id}). ` +
+                `Staff: check the station/API — assignment retries automatically after the next match completes.`,
+            );
             return;
         }
 
@@ -396,6 +401,49 @@ export class TournamentEngine {
         }
 
         console.log(`[TournamentEngine] Assigned match ${match.id} (${team1.team_name} vs ${team2.team_name}) to arena ${arenaKey}`);
+    }
+
+    private async postToResultsChannel(tournament: TournamentRow, content: string): Promise<void> {
+        if (!tournament.results_channel_id) return;
+        try {
+            const channel = await this.client.channels.fetch(tournament.results_channel_id) as TextChannel;
+            await channel?.send({ content });
+        } catch (err) {
+            console.error('[TournamentEngine] Failed to post to results channel:', err);
+        }
+    }
+
+    /**
+     * Re-pushes the arena whitelist for the player's active match (if any) —
+     * used when a player fixes their Meta name mid-match so the corrected
+     * name actually reaches the arena. Returns the arena key, or null if the
+     * player has no active assigned match / the push failed.
+     */
+    async rewhitelistPlayerMatch(discordId: string): Promise<string | null> {
+        const match = this.db.getMatchesByPlayer(discordId)
+            .find(m => m.status === 'active' && m.arena_key);
+        if (!match) return null;
+
+        const tournament = this.db.getTournament(match.tournament_id);
+        const team1 = this.db.getTeam(match.team1_id!);
+        const team2 = this.db.getTeam(match.team2_id!);
+        if (!tournament?.station_id || !team1 || !team2) return null;
+
+        const names = (team: TeamRow) =>
+            [team.player1_discord_id, team.player2_discord_id]
+                .filter(Boolean)
+                .map(id => this.db.getPlayer(id!)?.meta_username)
+                .filter(Boolean) as string[];
+
+        const success = await configureArenaForMatch(
+            tournament.station_id,
+            match.arena_key!,
+            names(team1),
+            names(team2),
+            team1.team_name,
+            team2.team_name,
+        );
+        return success ? match.arena_key : null;
     }
 
     // ── Score Processing ───────────────────────────────────────────────
