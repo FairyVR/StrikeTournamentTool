@@ -13,6 +13,12 @@ export interface StationInfo {
 
 const WHITELIST_PREFIX = 'This,Arena,is,Currently,Whitelisted,,,,';
 
+// Meta usernames can't contain spaces — a stored name with spaces is a typo
+// or display name, so underscore it for the in-game whitelist only. Names
+// stay untouched in the DB, Challonge, and announcements.
+const toWhitelistNames = (players: string[]) =>
+    players.map(p => p.trim().replace(/ /g, '_'));
+
 export interface WhitelistResult {
     stationName: string;
     arenaKey: string;
@@ -311,11 +317,11 @@ export async function setWhitelist(
 
         if (redPlayers.length > 0) {
             payload[`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.buseteam0whitelist`] = 'true';
-            payload[`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.team0whitelist`] = WHITELIST_PREFIX + redPlayers.join(',');
+            payload[`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.team0whitelist`] = WHITELIST_PREFIX + toWhitelistNames(redPlayers).join(',');
         }
         if (bluePlayers.length > 0) {
             payload[`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.buseteam1whitelist`] = 'true';
-            payload[`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.team1whitelist`] = WHITELIST_PREFIX + bluePlayers.join(',');
+            payload[`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.team1whitelist`] = WHITELIST_PREFIX + toWhitelistNames(bluePlayers).join(',');
         }
 
         payload[`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.busemaxteamsize`] = 'true';
@@ -587,8 +593,8 @@ export async function configureArenaForMatch(
         label ? `${label.replace(/,/g, ' ').trim().toUpperCase()},` : WHITELIST_PREFIX;
 
     const configUrl = `${API_BASE}/stations/${stationId}/config?include_fleet_config=true&include_event_config=false`;
-    const team0Whitelist = labelPrefix(team0Label) + team0Players.join(',');
-    const team1Whitelist = labelPrefix(team1Label) + team1Players.join(',');
+    const team0Whitelist = labelPrefix(team0Label) + toWhitelistNames(team0Players).join(',');
+    const team1Whitelist = labelPrefix(team1Label) + toWhitelistNames(team1Players).join(',');
 
     const payload: Record<string, string> = {
         [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.buseteam0whitelist`]: 'true',
