@@ -75,6 +75,15 @@ try {
     db.deletePendingResult(match.id);
     assert.strictEqual(db.getPendingResult(match.id), undefined);
 
+    // Round-win counting: starts 0-0, increments per side
+    assert.strictEqual(match.team1_round_wins, 0);
+    assert.strictEqual(match.team2_round_wins, 0);
+    let m = db.addRoundWin(match.id, 1);
+    m = db.addRoundWin(match.id, 2);
+    m = db.addRoundWin(match.id, 1);
+    assert.strictEqual(m.team1_round_wins, 2);
+    assert.strictEqual(m.team2_round_wins, 1);
+
     console.log('db-smoke: all assertions passed');
 } finally {
     db.close();

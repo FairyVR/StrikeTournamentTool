@@ -52,6 +52,8 @@ export interface MatchRow {
     winner_team_id: number | null;
     status: string; // pending | active | completed
     scores_csv: string | null;
+    team1_round_wins: number;
+    team2_round_wins: number;
     started_at: string | null;
     completed_at: string | null;
 }
@@ -148,6 +150,8 @@ export class DatabaseService {
                 winner_team_id INTEGER,
                 status TEXT NOT NULL DEFAULT 'pending',
                 scores_csv TEXT,
+                team1_round_wins INTEGER NOT NULL DEFAULT 0,
+                team2_round_wins INTEGER NOT NULL DEFAULT 0,
                 started_at TIMESTAMP,
                 completed_at TIMESTAMP,
                 FOREIGN KEY (tournament_id) REFERENCES tournaments(id),
@@ -191,6 +195,15 @@ export class DatabaseService {
             this.db.exec('ALTER TABLE pending_results ADD COLUMN scores_csv TEXT');
         } catch {
             // column already exists
+        }
+
+        // Migration for DBs created before round-win tracking existed
+        for (const side of [1, 2]) {
+            try {
+                this.db.exec(`ALTER TABLE matches ADD COLUMN team${side}_round_wins INTEGER NOT NULL DEFAULT 0`);
+            } catch {
+                // column already exists
+            }
         }
     }
 
@@ -405,6 +418,12 @@ export class DatabaseService {
                 OR t2.player1_discord_id = ? OR t2.player2_discord_id = ?)
             ORDER BY m.tournament_id DESC, m.round, m.id
         `).all(discordId, discordId, discordId, discordId) as MatchRow[];
+    }
+
+    addRoundWin(matchId: number, side: 1 | 2): MatchRow {
+        this.db.prepare(`UPDATE matches SET team${side}_round_wins = team${side}_round_wins + 1 WHERE id = ?`)
+            .run(matchId);
+        return this.getMatch(matchId)!;
     }
 
     updateMatchStatus(matchId: number, status: string): void {

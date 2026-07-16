@@ -4,10 +4,14 @@ import { fetchServerEvents, ServerEvent } from './OrionDriftApi';
 
 const POLL_INTERVAL_MS = 15_000; // 15 seconds, same cadence as ranked bot
 
-// Grace window between detecting a match-win event and locking in the
-// result. If the players redo the last point (rounds are Bo3), the redone
-// match fires a fresh win event, which replaces the pending result and
-// restarts the window. Override with RESULT_LOCK_SECONDS in .env.
+// Grace window between detecting a round-win event and locking it in.
+// If the players redo the last point, the redone round fires a fresh win
+// event, which replaces the pending result and restarts the window.
+// Override with RESULT_LOCK_SECONDS in .env.
+// ponytail: a genuine next-round win arriving inside the window is
+// indistinguishable from a redo and replaces the pending round (losing one
+// round win). Rounds to 11 take well over the 120s window, so acceptable;
+// recovery is /force-result. Revisit if rounds ever get shorter.
 const RESULT_LOCK_DELAY_MS = (parseInt(process.env.RESULT_LOCK_SECONDS ?? '', 10) || 120) * 1000;
 
 export class ScorePoller {
@@ -141,17 +145,17 @@ export class ScorePoller {
             }
 
             this.db.deletePendingResult(pending.match_id);
-            console.log(`[ScorePoller] Locking in result for match ${match.id} (winner team ID: ${pending.winner_team_id})`);
+            console.log(`[ScorePoller] Locking in round win for match ${match.id} (winner team ID: ${pending.winner_team_id})`);
 
             try {
-                await this.engine.processMatchResult(
+                await this.engine.processRoundWin(
                     match.tournament_id,
                     match.id,
                     pending.winner_team_id,
-                    pending.scores_csv ?? '1-0',
+                    pending.scores_csv ?? undefined,
                 );
             } catch (err) {
-                console.error(`[ScorePoller] Error processing match result for match ${match.id}:`, err);
+                console.error(`[ScorePoller] Error processing round win for match ${match.id}:`, err);
             }
         }
     }

@@ -469,11 +469,11 @@ export class TournamentEngine {
         const locksAtSec = Math.round(locksAtMs / 1000);
 
         const embed = new EmbedBuilder()
-            .setTitle(changed ? '🔄 Result Changed (redo detected)' : '⏳ Result Detected')
+            .setTitle(changed ? '🔄 Round Result Changed (redo detected)' : '⏳ Round Win Detected')
             .setColor(changed ? '#FFA500' : '#F1C40F')
             .setDescription(
-                `**${winner?.team_name ?? '?'}** defeats **${loser?.team_name ?? '?'}**\n\n` +
-                `Locks in <t:${locksAtSec}:R>. If the last point is being redone, ` +
+                `**${winner?.team_name ?? '?'}** takes a round from **${loser?.team_name ?? '?'}**\n\n` +
+                `Counts toward the series <t:${locksAtSec}:R>. If the last point is being redone, ` +
                 `the new result will replace this one automatically.`
             )
             .addFields({ name: '🆔 Match', value: `#${matchId}`, inline: true })
@@ -485,6 +485,42 @@ export class TournamentEngine {
         } catch (err) {
             console.error('[TournamentEngine] Failed to announce pending result:', err);
         }
+    }
+
+    /**
+     * Handles one locked-in round win (the in-game "match win" event fires
+     * per round — first to 11, win by 2, cap 21). Completes the bracket
+     * match only once a team reaches ceil(best_of / 2) rounds; until then
+     * the arena whitelist is left untouched so players aren't kicked
+     * mid-series.
+     */
+    async processRoundWin(
+        tournamentId: number,
+        matchId: number,
+        winnerTeamId: number,
+        roundScoreCsv?: string,
+    ): Promise<void> {
+        const tournament = this.db.getTournament(tournamentId);
+        const match = this.db.getMatch(matchId);
+        if (!tournament || !match) return;
+
+        const side = match.team1_id === winnerTeamId ? 1 : 2;
+        const updated = this.db.addRoundWin(matchId, side);
+        const needed = Math.ceil(tournament.best_of / 2);
+        const seriesCsv = `${updated.team1_round_wins}-${updated.team2_round_wins}`;
+
+        if (Math.max(updated.team1_round_wins, updated.team2_round_wins) >= needed) {
+            await this.processMatchResult(tournamentId, matchId, winnerTeamId, seriesCsv);
+            return;
+        }
+
+        const winner = this.db.getTeam(winnerTeamId);
+        console.log(`[TournamentEngine] Match ${matchId}: round to team ${winnerTeamId}, series ${seriesCsv} (first to ${needed})`);
+        await this.postToResultsChannel(
+            tournament,
+            `🎯 Round to **${winner?.team_name ?? '?'}**${roundScoreCsv ? ` (${roundScoreCsv})` : ''} — ` +
+            `match #${matchId} series is now **${seriesCsv}**, first to ${needed}. Keep playing!`,
+        );
     }
 
     async processMatchResult(
