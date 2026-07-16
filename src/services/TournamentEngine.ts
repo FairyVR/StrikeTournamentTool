@@ -1,9 +1,10 @@
-import { Client, TextChannel } from 'discord.js';
+import { Client, EmbedBuilder, TextChannel } from 'discord.js';
 import { DatabaseService, TournamentRow, TeamRow, MatchRow } from './Database';
 import * as Challonge from './ChallongeService';
 import {
     configureArenaForMatch,
     clearWhitelist,
+    arenaDisplayName,
 } from './OrionDriftApi';
 import {
     buildMatchFoundEmbed,
@@ -168,7 +169,55 @@ export class TournamentEngine {
         // Registration message → "bracket live" state, buttons removed
         await this.finalizeRegistrationMessage(tournamentId, 'live');
 
+        // Post the opening match list where everyone signed up
+        await this.announceMatchups(tournamentId);
+
         console.log(`[TournamentEngine] Started tournament "${tournament.name}" with ${teams.length} teams on ${stationName}`);
+    }
+
+    /**
+     * Posts the current matchups (team vs team, human-readable arena) to the
+     * registration channel — the channel players are actually watching.
+     */
+    async announceMatchups(tournamentId: number): Promise<void> {
+        const tournament = this.db.getTournament(tournamentId);
+        if (!tournament) return;
+
+        const channelId = tournament.registration_channel_id ?? tournament.results_channel_id;
+        if (!channelId) return;
+
+        const matches = this.db.getMatchesByTournament(tournamentId)
+            .filter(m => m.status !== 'completed' && m.team1_id && m.team2_id);
+        if (matches.length === 0) return;
+
+        const lines = matches.map(m => {
+            const t1 = this.db.getTeam(m.team1_id!);
+            const t2 = this.db.getTeam(m.team2_id!);
+            const where = m.status === 'active' && m.arena_key
+                ? `🔴 **${arenaDisplayName(m.arena_key)}**`
+                : '⏳ waiting for an arena';
+            return `**${t1?.team_name ?? 'TBD'}** vs **${t2?.team_name ?? 'TBD'}** — ${where}`;
+        });
+
+        const embed = new EmbedBuilder()
+            .setTitle(`⚔️ ${tournament.name} — Matchups`)
+            .setColor('#FF6B35')
+            .setDescription(lines.slice(0, 20).join('\n'))
+            .setFooter({ text: 'Active matches show their arena • you\'ll be pinged when yours is ready' })
+            .setTimestamp();
+
+        if (tournament.challonge_url) {
+            embed.setDescription(
+                `${lines.slice(0, 20).join('\n')}\n\n[🔗 Full bracket on Challonge](${tournament.challonge_url})`
+            );
+        }
+
+        try {
+            const channel = await this.client.channels.fetch(channelId) as TextChannel;
+            if (channel) await channel.send({ embeds: [embed] });
+        } catch (err) {
+            console.error('[TournamentEngine] Failed to announce matchups:', err);
+        }
     }
 
     async pauseTournament(tournamentId: number): Promise<void> {
@@ -282,12 +331,15 @@ export class TournamentEngine {
         const team0Players = [p1a.meta_username, ...(p1b ? [p1b.meta_username] : [])];
         const team1Players = [p2a.meta_username, ...(p2b ? [p2b.meta_username] : [])];
 
-        // Set whitelist on the arena
+        // Set whitelist on the arena, labeled with each team's name so the
+        // dashboard shows "TEAMNAME,Player1,Player2"
         const success = await configureArenaForMatch(
             tournament.station_id!,
             arenaKey,
             team0Players,
             team1Players,
+            team1.team_name,
+            team2.team_name,
         );
 
         if (!success) {
@@ -338,7 +390,7 @@ export class TournamentEngine {
                 discordId,
                 `⚔️ **Your match is ready!**\n\n` +
                 `**${team1.team_name}** vs **${team2.team_name}**\n` +
-                `Arena: **${arenaKey}**\n\n` +
+                `Arena: **${arenaDisplayName(arenaKey)}**\n\n` +
                 `Head to the arena — the bot will detect the result automatically!`,
             );
         }

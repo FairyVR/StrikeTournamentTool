@@ -108,7 +108,7 @@ Whitelists are per-arena config overrides POSTed to the station's config endpoin
 loadedgamemodes.{arenaKey}.modulestate.dashboardconfigoverrides.{team0whitelist, team1whitelist, buseteam0whitelist, buseteam1whitelist, busemaxteamsize, maxteamsize}
 ```
 
-Player lists are comma-joined (which is why Meta usernames may not contain commas — enforced by `/set-name`). For tournament matches, team 1 goes on the team-0 whitelist and team 2 on team-1, with max team size 2. Whitelists only touch the arenas selected during `/tournament start` (or in the whitelist tool pickers) — every other arena on the station is untouched. When a match completes, its arena's whitelist is cleared automatically and the arena is reused for the next match.
+Player lists are comma-joined (which is why Meta usernames and team names may not contain commas — enforced at entry). For tournament matches each side's whitelist reads `TEAMNAME,Player1,Player2` — the team name is a display-only entry so anyone checking the dashboard can see whose arena it is — with max team size 2. Whitelists only touch the arenas selected during `/tournament start` (or in the whitelist tool pickers) — every other arena on the station is untouched. When a match completes, its arena's whitelist is cleared automatically and the arena is reused for the next match.
 
 Known arenas are defined in the `*_ARENAS` arrays in `src/services/OrionDriftApi.ts` across six groups: Strike Fieldhouse, Strike LE, Driftball 3v3, Driftball 4v4, Z Drift, and Driftblitz. To add or rename an arena, edit those arrays — all pickers, whitelist calls, and verify/clear flows use them automatically.
 

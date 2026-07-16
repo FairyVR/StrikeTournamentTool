@@ -89,6 +89,11 @@ for (const a of ALL_ARENAS) {
     ARENA_DISPLAY[a.key] = a.display;
 }
 
+/** Human-readable arena name (falls back to the raw key). */
+export function arenaDisplayName(arenaKey: string): string {
+    return ARENA_DISPLAY[arenaKey] ?? arenaKey;
+}
+
 const TOURNAMENT_FLEET_ID = process.env.TOURNAMENT_FLEET_ID || '';
 
 function isConfigured(): boolean {
@@ -548,15 +553,23 @@ export async function configureArenaForMatch(
     arenaKey: string,
     team0Players: string[],
     team1Players: string[],
+    team0Label?: string,
+    team1Label?: string,
 ): Promise<boolean> {
     if (!isConfigured()) {
         console.log(`[OrionDriftApi] [MOCK] Configuring arena ${arenaKey} for match: ${team0Players.join(',')} vs ${team1Players.join(',')}`);
         return true;
     }
 
+    // Whitelist reads as "TEAMNAME,Player1,Player2" — the team name entry
+    // matches no real player, it's display-only so people can tell whose
+    // arena this is. Commas are stripped from labels to keep entries intact.
+    const labelPrefix = (label?: string) =>
+        label ? `${label.replace(/,/g, ' ').trim().toUpperCase()},` : WHITELIST_PREFIX;
+
     const configUrl = `${API_BASE}/stations/${stationId}/config?include_fleet_config=true&include_event_config=false`;
-    const team0Whitelist = WHITELIST_PREFIX + team0Players.join(',');
-    const team1Whitelist = WHITELIST_PREFIX + team1Players.join(',');
+    const team0Whitelist = labelPrefix(team0Label) + team0Players.join(',');
+    const team1Whitelist = labelPrefix(team1Label) + team1Players.join(',');
 
     const payload: Record<string, string> = {
         [`loadedgamemodes.${arenaKey}.modulestate.dashboardconfigoverrides.buseteam0whitelist`]: 'true',

@@ -219,6 +219,11 @@ export async function handleCreateTeamModal(interaction: ModalSubmitInteraction)
         await interaction.reply({ content: '❌ Invalid team name (1-32 characters).', ephemeral: true });
         return;
     }
+    // Team names appear in comma-separated arena whitelists
+    if (teamName.includes(',')) {
+        await interaction.reply({ content: '❌ Team names can\'t contain commas.', ephemeral: true });
+        return;
+    }
 
     const tournament = client.database.getRegistrationTournament();
     if (!tournament) {
