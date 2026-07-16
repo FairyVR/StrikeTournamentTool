@@ -61,6 +61,7 @@ export interface PendingResultRow {
     winner_team_id: number;
     locks_at: number;    // epoch ms when the result finalizes
     detected_at: number; // epoch ms of the latest win event
+    scores_csv: string | null; // real score from the win event, e.g. "11-6"
 }
 
 export interface ArenaReservationRow {
@@ -180,9 +181,17 @@ export class DatabaseService {
                 winner_team_id INTEGER NOT NULL,
                 locks_at INTEGER NOT NULL,
                 detected_at INTEGER NOT NULL,
+                scores_csv TEXT,
                 FOREIGN KEY (match_id) REFERENCES matches(id)
             )
         `);
+
+        // Migration for DBs created before scores_csv existed
+        try {
+            this.db.exec('ALTER TABLE pending_results ADD COLUMN scores_csv TEXT');
+        } catch {
+            // column already exists
+        }
     }
 
     // ── Player Operations ──────────────────────────────────────────────
@@ -465,11 +474,11 @@ export class DatabaseService {
 
     // ── Pending Result Operations (grace window before lock-in) ───────
 
-    upsertPendingResult(matchId: number, winnerTeamId: number, locksAtMs: number): void {
+    upsertPendingResult(matchId: number, winnerTeamId: number, locksAtMs: number, scoresCsv?: string): void {
         this.db.prepare(`
-            INSERT OR REPLACE INTO pending_results (match_id, winner_team_id, locks_at, detected_at)
-            VALUES (?, ?, ?, ?)
-        `).run(matchId, winnerTeamId, locksAtMs, Date.now());
+            INSERT OR REPLACE INTO pending_results (match_id, winner_team_id, locks_at, detected_at, scores_csv)
+            VALUES (?, ?, ?, ?, ?)
+        `).run(matchId, winnerTeamId, locksAtMs, Date.now(), scoresCsv ?? null);
     }
 
     getPendingResult(matchId: number): PendingResultRow | undefined {

@@ -81,8 +81,10 @@ export class ScorePoller {
             const eventKey = this.buildEventKey(event);
             if (this.db.hasProcessedEvent(eventKey)) continue;
 
-            // Find matching active match by arena
-            const match = activeMatches.find(m => m.arena_key === slotId);
+            // Find matching active match by arena. Event slot_ids use
+            // different casing than our arena keys ("1200_Full_2" vs
+            // "1200_full_2"), so compare case-insensitively.
+            const match = activeMatches.find(m => m.arena_key?.toLowerCase() === slotId.toLowerCase());
             if (!match) continue;
 
             // Stale-event guard: an event from before this match started
@@ -97,6 +99,12 @@ export class ScorePoller {
             const winnerTeam = trigger === 'team0 match win' ? 0 : 1;
             const winnerTeamId = winnerTeam === 0 ? match.team1_id! : match.team2_id!;
 
+            // Real score from the event when present ("0" = team0 = our
+            // team1_id side, matching the winner mapping above)
+            const scoresCsv = event.scores && event.scores['0'] !== undefined && event.scores['1'] !== undefined
+                ? `${event.scores['0']}-${event.scores['1']}`
+                : undefined;
+
             // Mark as processed
             this.db.markEventProcessed(eventKey);
 
@@ -104,7 +112,7 @@ export class ScorePoller {
             // redone last point can replace this result
             const existing = this.db.getPendingResult(match.id);
             const locksAt = Date.now() + RESULT_LOCK_DELAY_MS;
-            this.db.upsertPendingResult(match.id, winnerTeamId, locksAt);
+            this.db.upsertPendingResult(match.id, winnerTeamId, locksAt, scoresCsv);
 
             const changed = existing !== undefined && existing.winner_team_id !== winnerTeamId;
             console.log(
@@ -140,7 +148,7 @@ export class ScorePoller {
                     match.tournament_id,
                     match.id,
                     pending.winner_team_id,
-                    '1-0', // Basic score; the API doesn't give detailed scores
+                    pending.scores_csv ?? '1-0',
                 );
             } catch (err) {
                 console.error(`[ScorePoller] Error processing match result for match ${match.id}:`, err);
@@ -149,7 +157,8 @@ export class ScorePoller {
     }
 
     private buildEventKey(event: ServerEvent): string {
-        // Use slot_id + trigger + timestamp for dedup
+        // idx is the API's unique event ID; fall back to slot+trigger+time
+        if (event.idx !== undefined) return `evt_${event.idx}`;
         const timestamp = event.timestamp ?? event.event_id ?? '';
         return `${event.slot_id}_${event.event_trigger}_${timestamp}`;
     }

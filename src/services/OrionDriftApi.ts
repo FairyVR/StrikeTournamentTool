@@ -506,9 +506,11 @@ export async function clearAllWhitelists(): Promise<{ stationName: string; resul
 // ── Server Events (Score Detection) ────────────────────────────────────
 
 export interface ServerEvent {
+    idx?: number; // API's unique event ID
     event_id?: string;
-    slot_id: string; // arena key
+    slot_id: string; // arena key (e.g. "1200_Full_2" — casing differs from our arena keys)
     event_trigger: string; // 'team0 match win' | 'team1 match win' | etc
+    scores?: Record<string, number>; // { "0": 11, "1": 6 }
     timestamp?: string;
     [key: string]: any;
 }
@@ -536,10 +538,27 @@ export async function fetchServerEvents(
         }
 
         const data = await response.json();
-        const events = Array.isArray(data) ? data :
+        const events: any[] = Array.isArray(data) ? data :
             data.events ?? data.results ?? data.items ?? [];
 
-        return events;
+        // The API nests the payload (slot_id, event_trigger, scores, ...) as a
+        // JSON string in event_data — flatten it so callers see plain fields.
+        const normalized: ServerEvent[] = events.map(e => {
+            if (typeof e.event_data === 'string') {
+                try {
+                    return { ...e, ...JSON.parse(e.event_data) };
+                } catch {
+                    console.error(`[OrionDriftApi] Unparseable event_data on event ${e.idx}`);
+                }
+            }
+            return e;
+        });
+
+        // API returns newest-first; consumers (redo/grace-window logic in
+        // ScorePoller) need chronological order
+        normalized.sort((a, b) => (a.idx ?? 0) - (b.idx ?? 0));
+
+        return normalized;
     } catch (err: any) {
         console.error('[OrionDriftApi] Error fetching server events:', err?.message);
         return [];
