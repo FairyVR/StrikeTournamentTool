@@ -5,6 +5,10 @@ import { ALL_ARENAS } from '../services/OrionDriftApi';
 const ARENA_DISPLAY: Record<string, string> = {};
 for (const a of ALL_ARENAS) ARENA_DISPLAY[a.key] = a.display;
 
+// How long a match may go without a recorded round before staff are alerted
+// to award a forfeit. Override with MATCH_FORFEIT_MINUTES in .env.
+export const MATCH_FORFEIT_MINUTES = parseInt(process.env.MATCH_FORFEIT_MINUTES ?? '', 10) || 20;
+
 // ── Tournament Registration Embed ──────────────────────────────────────
 
 export interface RegistrationEmbedState {
@@ -95,6 +99,7 @@ export function buildMatchFoundEmbed(
     return new EmbedBuilder()
         .setTitle('⚔️ Match Ready!')
         .setColor('#FF6B35')
+        .setFooter({ text: `⏰ Forfeit rule: if no round is recorded within ${MATCH_FORFEIT_MINUTES} minutes, staff may award a forfeit.` })
         .addFields(
             {
                 name: `🔵 ${team1.team_name}`,

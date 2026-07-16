@@ -5,6 +5,8 @@ import {
     configureArenaForMatch,
     clearWhitelist,
     arenaDisplayName,
+    verifyWhitelist,
+    isConfigured,
 } from './OrionDriftApi';
 import {
     buildMatchFoundEmbed,
@@ -12,6 +14,7 @@ import {
     buildChampionEmbed,
     buildRegistrationEmbed,
     buildRegistrationButtons,
+    MATCH_FORFEIT_MINUTES,
 } from '../utils/embeds';
 
 export class TournamentEngine {
@@ -294,7 +297,7 @@ export class TournamentEngine {
 
         for (const match of pendingMatches) {
             // Find an available arena
-            const availableArena = this.getNextAvailableArena(arenaKeys);
+            const availableArena = await this.getNextAvailableArena(tournament, arenaKeys);
             if (!availableArena) {
                 console.log('[TournamentEngine] No available arenas for pending matches');
                 break;
@@ -304,12 +307,35 @@ export class TournamentEngine {
         }
     }
 
-    getNextAvailableArena(arenaKeys: string[]): string | null {
-        for (const key of arenaKeys) {
-            const reservation = this.db.getArenaReservation(key);
-            if (!reservation) return key;
+    /**
+     * Picks the first arena that is neither reserved by us nor still
+     * whitelisted on the station. The whitelist check is a safety net: if a
+     * match ended wrongly (or a clear failed) the arena may still have
+     * players in it — assigning a new match there would kick them.
+     */
+    async getNextAvailableArena(tournament: TournamentRow, arenaKeys: string[]): Promise<string | null> {
+        const unreserved = arenaKeys.filter(key => !this.db.getArenaReservation(key));
+        if (unreserved.length === 0) return null;
+
+        // Mock mode fakes populated whitelists, so only check for real
+        if (!tournament.station_id || !isConfigured()) return unreserved[0];
+
+        try {
+            const infos = await verifyWhitelist(tournament.station_id, tournament.station_name ?? '', unreserved);
+            for (const key of unreserved) {
+                const info = infos.find(i => i.arenaKey === key);
+                const occupied = info?.whitelistEnabled
+                    && (info.team0Players.length > 0 || info.team1Players.length > 0);
+                if (!occupied) return key;
+                console.log(`[TournamentEngine] Skipping arena ${key} — whitelist still populated (match may be in progress)`);
+            }
+            return null;
+        } catch (err) {
+            // Can't verify — fall back to reservation-only picking rather
+            // than stalling the tournament
+            console.error('[TournamentEngine] Whitelist check failed, using reservations only:', err);
+            return unreserved[0];
         }
-        return null;
     }
 
     async assignMatchToArena(match: MatchRow, tournament: TournamentRow, arenaKey: string): Promise<void> {
@@ -396,7 +422,8 @@ export class TournamentEngine {
                 `⚔️ **Your match is ready!**\n\n` +
                 `**${team1.team_name}** vs **${team2.team_name}**\n` +
                 `Arena: **${arenaDisplayName(arenaKey)}**\n\n` +
-                `Head to the arena — the bot will detect the result automatically!`,
+                `Head to the arena — the bot will detect the result automatically!\n` +
+                `⏰ If no round is recorded within ${MATCH_FORFEIT_MINUTES} minutes, staff may award a forfeit.`,
             );
         }
 
@@ -485,6 +512,27 @@ export class TournamentEngine {
         } catch (err) {
             console.error('[TournamentEngine] Failed to announce pending result:', err);
         }
+    }
+
+    /**
+     * Staff alert for a match with no recorded rounds inside the forfeit
+     * window. The bot can't tell which team no-showed, so awarding the
+     * forfeit stays a staff call via /force-result.
+     */
+    async announceOverdueMatch(tournamentId: number, matchId: number): Promise<void> {
+        const tournament = this.db.getTournament(tournamentId);
+        const match = this.db.getMatch(matchId);
+        if (!tournament || !match) return;
+
+        const team1 = match.team1_id ? this.db.getTeam(match.team1_id) : undefined;
+        const team2 = match.team2_id ? this.db.getTeam(match.team2_id) : undefined;
+        await this.postToResultsChannel(
+            tournament,
+            `⏰ **Match #${matchId}** (**${team1?.team_name ?? '?'}** vs **${team2?.team_name ?? '?'}**` +
+            (match.arena_key ? `, ${arenaDisplayName(match.arena_key)}` : '') +
+            `) has no recorded round after ${MATCH_FORFEIT_MINUTES} minutes. ` +
+            `Staff: per the forfeit rule, award the match with \`/force-result\`.`,
+        );
     }
 
     /**

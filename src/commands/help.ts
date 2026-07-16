@@ -4,6 +4,7 @@ import {
     EmbedBuilder,
 } from 'discord.js';
 import { isStaff } from '../services/StaffService';
+import { MATCH_FORFEIT_MINUTES } from '../utils/embeds';
 
 export const data = new SlashCommandBuilder()
     .setName('help')
@@ -157,7 +158,8 @@ function buildMatchesEmbed(): EmbedBuilder {
                     'Results lock in after a short countdown (posted in the results channel) — if you have to ' +
                     'redo the last point, just replay it: the new result replaces the old one automatically. ' +
                     'It\'s double elimination: one loss sends you to the losers bracket, you\'re only out after two. ' +
-                    'Watch `/bracket` or Challonge to follow along.',
+                    'Watch `/bracket` or Challonge to follow along.\n' +
+                    `⏰ **Forfeit rule:** if no round is recorded within ${MATCH_FORFEIT_MINUTES} minutes of your match being called, staff may award a forfeit — so head to your arena promptly!`,
                 inline: false,
             },
             {

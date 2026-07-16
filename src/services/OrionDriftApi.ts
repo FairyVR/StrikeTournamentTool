@@ -102,7 +102,7 @@ export function arenaDisplayName(arenaKey: string): string {
 
 const TOURNAMENT_FLEET_ID = process.env.TOURNAMENT_FLEET_ID || '';
 
-function isConfigured(): boolean {
+export function isConfigured(): boolean {
     return !!API_KEY && API_KEY !== 'your_api_key_here';
 }
 

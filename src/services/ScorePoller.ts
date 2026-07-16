@@ -1,6 +1,7 @@
 import { DatabaseService, TournamentRow } from './Database';
 import { TournamentEngine } from './TournamentEngine';
 import { fetchServerEvents, ServerEvent } from './OrionDriftApi';
+import { MATCH_FORFEIT_MINUTES } from '../utils/embeds';
 
 const POLL_INTERVAL_MS = 15_000; // 15 seconds, same cadence as ranked bot
 
@@ -17,6 +18,9 @@ const RESULT_LOCK_DELAY_MS = (parseInt(process.env.RESULT_LOCK_SECONDS ?? '', 10
 export class ScorePoller {
     private interval: ReturnType<typeof setInterval> | null = null;
     private readonly EVENT_TTL = 3600_000; // 1 hour
+    // Matches already flagged as overdue — in-memory, so a restart re-alerts
+    // once, which is fine (staff get a reminder)
+    private alertedOverdue = new Set<number>();
 
     constructor(
         private db: DatabaseService,
@@ -49,6 +53,7 @@ export class ScorePoller {
 
             for (const tournament of tournaments) {
                 await this.pollTournament(tournament);
+                await this.checkOverdueMatches(tournament);
             }
 
             // Lock in pending results whose grace window has expired
@@ -130,6 +135,32 @@ export class ScorePoller {
                 } catch (err) {
                     console.error('[ScorePoller] Failed to announce pending result:', err);
                 }
+            }
+        }
+    }
+
+    /**
+     * Flags matches with zero recorded rounds past the forfeit window so
+     * staff can award a forfeit (the bot can't know which team no-showed).
+     */
+    private async checkOverdueMatches(tournament: TournamentRow): Promise<void> {
+        const cutoffMs = MATCH_FORFEIT_MINUTES * 60_000;
+
+        for (const match of this.db.getActiveMatches(tournament.id)) {
+            if (this.alertedOverdue.has(match.id)) continue;
+            if (match.team1_round_wins + match.team2_round_wins > 0) continue;
+            if (this.db.getPendingResult(match.id)) continue;
+            if (!match.started_at) continue;
+
+            const started = Date.parse(match.started_at);
+            if (isNaN(started) || Date.now() - started < cutoffMs) continue;
+
+            this.alertedOverdue.add(match.id);
+            console.log(`[ScorePoller] Match ${match.id} overdue: no rounds after ${MATCH_FORFEIT_MINUTES}m`);
+            try {
+                await this.engine.announceOverdueMatch(tournament.id, match.id);
+            } catch (err) {
+                console.error(`[ScorePoller] Failed to announce overdue match ${match.id}:`, err);
             }
         }
     }
