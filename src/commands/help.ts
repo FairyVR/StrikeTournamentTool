@@ -154,8 +154,10 @@ function buildMatchesEmbed(): EmbedBuilder {
                 name: 'Scores & advancing',
                 value:
                     'The bot detects the match result automatically — **no score reporting needed**. ' +
-                    'Winners advance in the bracket, and it\'s double elimination: one loss sends you to the losers bracket, ' +
-                    'you\'re only out after two. Watch `/bracket` or Challonge to follow along.',
+                    'Results lock in after a short countdown (posted in the results channel) — if you have to ' +
+                    'redo the last point, just replay it: the new result replaces the old one automatically. ' +
+                    'It\'s double elimination: one loss sends you to the losers bracket, you\'re only out after two. ' +
+                    'Watch `/bracket` or Challonge to follow along.',
                 inline: false,
             },
             {
@@ -236,6 +238,8 @@ function buildStaffEmbed(): EmbedBuilder {
             {
                 name: 'Good to know',
                 value:
+                    '• Detected results lock in after a grace window (default 2 min) so redone points ' +
+                    'auto-correct; `/force-result` locks in immediately.\n' +
                     '• More arenas selected at start = more simultaneous matches.\n' +
                     '• Whitelists only touch the arenas you selected; they clear automatically per match and at the end.\n' +
                     '• `/tournament fleet-info` shows the configured fleet and its stations.\n' +

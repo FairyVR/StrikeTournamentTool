@@ -56,6 +56,13 @@ export interface MatchRow {
     completed_at: string | null;
 }
 
+export interface PendingResultRow {
+    match_id: number;
+    winner_team_id: number;
+    locks_at: number;    // epoch ms when the result finalizes
+    detected_at: number; // epoch ms of the latest win event
+}
+
 export interface ArenaReservationRow {
     arena_key: string;
     match_id: number;
@@ -164,6 +171,16 @@ export class DatabaseService {
             CREATE TABLE IF NOT EXISTS processed_events (
                 event_key TEXT PRIMARY KEY,
                 processed_at INTEGER NOT NULL
+            )
+        `);
+
+        this.db.exec(`
+            CREATE TABLE IF NOT EXISTS pending_results (
+                match_id INTEGER PRIMARY KEY,
+                winner_team_id INTEGER NOT NULL,
+                locks_at INTEGER NOT NULL,
+                detected_at INTEGER NOT NULL,
+                FOREIGN KEY (match_id) REFERENCES matches(id)
             )
         `);
     }
@@ -444,6 +461,29 @@ export class DatabaseService {
 
     cleanupProcessedEvents(olderThanMs: number): void {
         this.db.prepare('DELETE FROM processed_events WHERE processed_at < ?').run(Date.now() - olderThanMs);
+    }
+
+    // ── Pending Result Operations (grace window before lock-in) ───────
+
+    upsertPendingResult(matchId: number, winnerTeamId: number, locksAtMs: number): void {
+        this.db.prepare(`
+            INSERT OR REPLACE INTO pending_results (match_id, winner_team_id, locks_at, detected_at)
+            VALUES (?, ?, ?, ?)
+        `).run(matchId, winnerTeamId, locksAtMs, Date.now());
+    }
+
+    getPendingResult(matchId: number): PendingResultRow | undefined {
+        return this.db.prepare('SELECT * FROM pending_results WHERE match_id = ?')
+            .get(matchId) as PendingResultRow | undefined;
+    }
+
+    getDuePendingResults(nowMs: number): PendingResultRow[] {
+        return this.db.prepare('SELECT * FROM pending_results WHERE locks_at <= ?')
+            .all(nowMs) as PendingResultRow[];
+    }
+
+    deletePendingResult(matchId: number): void {
+        this.db.prepare('DELETE FROM pending_results WHERE match_id = ?').run(matchId);
     }
 
     // ── Cleanup ────────────────────────────────────────────────────────

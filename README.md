@@ -114,7 +114,11 @@ Known arenas are defined in the `*_ARENAS` arrays in `src/services/OrionDriftApi
 
 ## Score Detection
 
-The score poller runs every 15 seconds while a tournament is active. It reads the station's `server_events` feed for `team0 match win` / `team1 match win` triggers, matches the event's arena to the active match on that arena, and records the winner. Processed events are stored in the database so restarts never double-count, and events that predate the current match on an arena are ignored as stale. If Challonge reporting fails mid-flow, use `/force-result` to record the winner manually.
+The score poller runs every 15 seconds while a tournament is active. It reads the station's `server_events` feed for `team0 match win` / `team1 match win` triggers and matches the event's arena to the active match on that arena.
+
+Detected results are **not locked in immediately**: they sit in a grace window (`RESULT_LOCK_SECONDS`, default 120s) announced in the results channel with a countdown. If the players redo the last point, the redone match fires a fresh win event that replaces the pending result and restarts the window — so only the final outcome is reported to Challonge. `/force-result` bypasses the window entirely.
+
+Processed events and pending results are stored in the database, so restarts never double-count or lose an in-flight result, and events that predate the current match on an arena are ignored as stale. If Challonge reporting fails mid-flow, use `/force-result` to record the winner manually.
 
 ## API Endpoints Used
 

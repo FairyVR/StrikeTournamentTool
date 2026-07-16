@@ -4,6 +4,12 @@ import { fetchServerEvents, ServerEvent } from './OrionDriftApi';
 
 const POLL_INTERVAL_MS = 15_000; // 15 seconds, same cadence as ranked bot
 
+// Grace window between detecting a match-win event and locking in the
+// result. If the players redo the last point (rounds are Bo3), the redone
+// match fires a fresh win event, which replaces the pending result and
+// restarts the window. Override with RESULT_LOCK_SECONDS in .env.
+const RESULT_LOCK_DELAY_MS = (parseInt(process.env.RESULT_LOCK_SECONDS ?? '', 10) || 120) * 1000;
+
 export class ScorePoller {
     private interval: ReturnType<typeof setInterval> | null = null;
     private readonly EVENT_TTL = 3600_000; // 1 hour
@@ -40,6 +46,9 @@ export class ScorePoller {
             for (const tournament of tournaments) {
                 await this.pollTournament(tournament);
             }
+
+            // Lock in pending results whose grace window has expired
+            await this.finalizeDuePendingResults();
 
             // Clean up old processed events
             this.db.cleanupProcessedEvents(this.EVENT_TTL);
@@ -88,17 +97,49 @@ export class ScorePoller {
             const winnerTeam = trigger === 'team0 match win' ? 0 : 1;
             const winnerTeamId = winnerTeam === 0 ? match.team1_id! : match.team2_id!;
 
-            console.log(`[ScorePoller] Detected match result: arena=${slotId}, winner=team${winnerTeam} (ID: ${winnerTeamId})`);
-
             // Mark as processed
             this.db.markEventProcessed(eventKey);
 
-            // Process the result
+            // Don't lock in yet — start (or restart) the grace window so a
+            // redone last point can replace this result
+            const existing = this.db.getPendingResult(match.id);
+            const locksAt = Date.now() + RESULT_LOCK_DELAY_MS;
+            this.db.upsertPendingResult(match.id, winnerTeamId, locksAt);
+
+            const changed = existing !== undefined && existing.winner_team_id !== winnerTeamId;
+            console.log(
+                `[ScorePoller] Pending result: arena=${slotId}, winner=team${winnerTeam} (ID: ${winnerTeamId}), ` +
+                `locks in ${RESULT_LOCK_DELAY_MS / 1000}s${changed ? ' (winner CHANGED after redo)' : ''}`
+            );
+
+            if (!existing || changed) {
+                try {
+                    await this.engine.announcePendingResult(tournament.id, match.id, winnerTeamId, locksAt, changed);
+                } catch (err) {
+                    console.error('[ScorePoller] Failed to announce pending result:', err);
+                }
+            }
+        }
+    }
+
+    private async finalizeDuePendingResults(): Promise<void> {
+        for (const pending of this.db.getDuePendingResults(Date.now())) {
+            const match = this.db.getMatch(pending.match_id);
+
+            // Match gone or already resolved (e.g. /force-result) — drop it
+            if (!match || match.status !== 'active') {
+                this.db.deletePendingResult(pending.match_id);
+                continue;
+            }
+
+            this.db.deletePendingResult(pending.match_id);
+            console.log(`[ScorePoller] Locking in result for match ${match.id} (winner team ID: ${pending.winner_team_id})`);
+
             try {
                 await this.engine.processMatchResult(
-                    tournament.id,
+                    match.tournament_id,
                     match.id,
-                    winnerTeamId,
+                    pending.winner_team_id,
                     '1-0', // Basic score; the API doesn't give detailed scores
                 );
             } catch (err) {

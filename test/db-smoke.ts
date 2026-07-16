@@ -58,6 +58,23 @@ try {
     db.cleanupProcessedEvents(-1); // cutoff 1ms in the future — purges even same-millisecond rows
     assert.strictEqual(db.hasProcessedEvent('evt-1'), false);
 
+    // Pending results: upsert replaces, due-query respects locks_at, delete works
+    const team3 = db.createTeam(t.id, 'Team Aqua', 'alice');
+    db.joinTeam(team3.id, 'bob');
+    const match = db.createMatch(t.id, 111, 1, team2.id, team3.id);
+
+    db.upsertPendingResult(match.id, team2.id, Date.now() + 60_000);
+    assert.strictEqual(db.getPendingResult(match.id)!.winner_team_id, team2.id);
+    assert.strictEqual(db.getDuePendingResults(Date.now()).length, 0, 'future lock not due yet');
+
+    db.upsertPendingResult(match.id, team3.id, Date.now() - 1); // redo flipped the winner, now due
+    const due = db.getDuePendingResults(Date.now());
+    assert.strictEqual(due.length, 1);
+    assert.strictEqual(due[0].winner_team_id, team3.id, 'latest winner replaces the old one');
+
+    db.deletePendingResult(match.id);
+    assert.strictEqual(db.getPendingResult(match.id), undefined);
+
     console.log('db-smoke: all assertions passed');
 } finally {
     db.close();

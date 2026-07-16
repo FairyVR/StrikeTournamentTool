@@ -400,6 +400,45 @@ export class TournamentEngine {
 
     // ── Score Processing ───────────────────────────────────────────────
 
+    /**
+     * Announces a provisionally detected result with a lock-in countdown.
+     * A redone last point fires a new win event that replaces this result.
+     */
+    async announcePendingResult(
+        tournamentId: number,
+        matchId: number,
+        winnerTeamId: number,
+        locksAtMs: number,
+        changed: boolean,
+    ): Promise<void> {
+        const tournament = this.db.getTournament(tournamentId);
+        const match = this.db.getMatch(matchId);
+        if (!tournament?.results_channel_id || !match) return;
+
+        const winner = this.db.getTeam(winnerTeamId);
+        const loserTeamId = match.team1_id === winnerTeamId ? match.team2_id : match.team1_id;
+        const loser = loserTeamId ? this.db.getTeam(loserTeamId) : undefined;
+        const locksAtSec = Math.round(locksAtMs / 1000);
+
+        const embed = new EmbedBuilder()
+            .setTitle(changed ? '🔄 Result Changed (redo detected)' : '⏳ Result Detected')
+            .setColor(changed ? '#FFA500' : '#F1C40F')
+            .setDescription(
+                `**${winner?.team_name ?? '?'}** defeats **${loser?.team_name ?? '?'}**\n\n` +
+                `Locks in <t:${locksAtSec}:R>. If the last point is being redone, ` +
+                `the new result will replace this one automatically.`
+            )
+            .addFields({ name: '🆔 Match', value: `#${matchId}`, inline: true })
+            .setTimestamp();
+
+        try {
+            const channel = await this.client.channels.fetch(tournament.results_channel_id) as TextChannel;
+            if (channel) await channel.send({ embeds: [embed] });
+        } catch (err) {
+            console.error('[TournamentEngine] Failed to announce pending result:', err);
+        }
+    }
+
     async processMatchResult(
         tournamentId: number,
         matchId: number,
@@ -550,6 +589,9 @@ export class TournamentEngine {
     async forceResult(matchId: number, winnerTeamId: number): Promise<void> {
         const match = this.db.getMatch(matchId);
         if (!match) throw new Error('Match not found');
+
+        // Staff override wins immediately — discard any pending auto-result
+        this.db.deletePendingResult(matchId);
 
         await this.processMatchResult(match.tournament_id, matchId, winnerTeamId, '1-0');
     }
