@@ -12,9 +12,8 @@ import {
 import { isStaff } from '../services/StaffService';
 import { TournamentClient } from '../index';
 import { pickFleetAndStation } from '../utils/station-picker';
-import { pickArenas } from '../utils/arena-picker';
 import { buildTournamentStatusEmbed } from '../utils/embeds';
-import { fetchFleets, findConfiguredFleet } from '../services/OrionDriftApi';
+import { fetchFleets, findConfiguredFleet, STRIKE_LE_ARENAS } from '../services/OrionDriftApi';
 
 export const data = new SlashCommandBuilder()
     .setName('tournament')
@@ -217,13 +216,9 @@ async function handleStart(interaction: ChatInputCommandInteraction, client: Tou
     });
     if (!station) return;
 
-    // Pick arenas
-    const arenaKeys = await pickArenas(interaction, {
-        customId: 'tournament_arena_select',
-        title: '🏟️ Select Arenas',
-        description: `Pick which arenas to use for matches on **${station.stationName}**.\nMore arenas = more simultaneous matches.`,
-    });
-    if (!arenaKeys) return;
+    // All Strike LE arenas — the only ones our tournaments use, so no
+    // picker; every arena is available for simultaneous matches
+    const arenaKeys = STRIKE_LE_ARENAS.map(a => a.key);
 
     // Show loading
     await interaction.editReply({
