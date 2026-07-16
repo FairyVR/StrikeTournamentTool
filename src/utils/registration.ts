@@ -254,18 +254,20 @@ export async function handleCreateTeamModal(interaction: ModalSubmitInteraction)
             return;
         }
 
-        const inviteSent = await sendInviteMessage(interaction, client, tournament, team, partnerId, player?.meta_username);
+        const delivery = await sendInvite(interaction, client, tournament, team, partnerId, player?.meta_username);
+        const deliveryNote =
+            delivery === 'dm'
+                ? `📬 <@${partnerId}> has been sent a DM invite — they need to accept it to complete the team.`
+                : delivery === 'channel'
+                    ? `⚠️ <@${partnerId}> has DMs disabled, so the invite was posted in this channel instead — they need to accept it to complete the team.`
+                    : `⚠️ I couldn't DM <@${partnerId}> or post in this channel. Ask them to run \`/signup\` and join **${teamName}** from the team list.`;
+
         await interaction.reply({
             embeds: [
                 new EmbedBuilder()
                     .setTitle('✅ Team Created!')
                     .setColor('#00FF7F')
-                    .setDescription(
-                        `Your team **${teamName}** has been created!\n\n` +
-                        (inviteSent
-                            ? `An invite has been sent to <@${partnerId}> — they need to accept it to complete the team.`
-                            : `⚠️ I couldn't post the invite in this channel. Ask <@${partnerId}> to register and join **${teamName}** from the team list.`)
-                    )
+                    .setDescription(`Your team **${teamName}** has been created!\n\n${deliveryNote}`)
                     .addFields({ name: 'Tournament', value: tournament.name, inline: true })
                     .setTimestamp(),
             ],
@@ -452,17 +454,18 @@ function buildTeamNameModal(partnerId?: string): ModalBuilder {
         );
 }
 
-async function sendInviteMessage(
+/**
+ * Delivers a team invite: DM first (embed + Accept/Decline buttons),
+ * falling back to a public channel post if the partner's DMs are closed.
+ */
+async function sendInvite(
     interaction: ModalSubmitInteraction,
     client: TournamentClient,
     tournament: TournamentRow,
     team: TeamRow,
     partnerId: string,
     inviterMetaName?: string,
-): Promise<boolean> {
-    const channel = interaction.channel;
-    if (!channel || !('send' in channel)) return false;
-
+): Promise<'dm' | 'channel' | 'failed'> {
     const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
             .setCustomId(`team_invite:accept:${team.id}:${partnerId}`)
@@ -474,26 +477,40 @@ async function sendInviteMessage(
             .setStyle(ButtonStyle.Danger),
     );
 
+    const embed = new EmbedBuilder()
+        .setTitle('🤝 Team Invite')
+        .setColor('#FFD700')
+        .setDescription(
+            `**${inviterMetaName ?? interaction.user.username}** (<@${interaction.user.id}>) invited you to join ` +
+            `team **${team.team_name}** for **${tournament.name}**!`
+        )
+        .setFooter({ text: 'Accepting locks in the team • declining leaves it open for others' })
+        .setTimestamp();
+
+    // Preferred: DM the partner
     try {
-        await channel.send({
-            content: `<@${partnerId}>`,
-            embeds: [
-                new EmbedBuilder()
-                    .setTitle('🤝 Team Invite')
-                    .setColor('#FFD700')
-                    .setDescription(
-                        `**${inviterMetaName ?? interaction.user.username}** (<@${interaction.user.id}>) invited you to join ` +
-                        `team **${team.team_name}** for **${tournament.name}**!`
-                    )
-                    .setTimestamp(),
-            ],
-            components: [row],
-        });
-        return true;
-    } catch (err) {
-        console.error('[Registration] Failed to send invite message:', err);
-        return false;
+        const partnerUser = await client.users.fetch(partnerId);
+        await partnerUser.send({ embeds: [embed], components: [row] });
+        return 'dm';
+    } catch {
+        // DMs closed — fall through to a channel post
     }
+
+    const channel = interaction.channel;
+    if (channel && 'send' in channel) {
+        try {
+            await channel.send({
+                content: `<@${partnerId}>`,
+                embeds: [embed],
+                components: [row],
+            });
+            return 'channel';
+        } catch (err) {
+            console.error('[Registration] Failed to send invite message:', err);
+        }
+    }
+
+    return 'failed';
 }
 
 function inviteResultEmbed(title: string, description: string, color: `#${string}`): EmbedBuilder {
