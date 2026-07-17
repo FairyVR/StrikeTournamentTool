@@ -246,7 +246,8 @@ function buildStaffEmbed(): EmbedBuilder {
                     '• Whitelists only touch the arenas you selected; they clear automatically per match and at the end.\n' +
                     '• `/tournament fleet-info` shows the configured fleet and its stations.\n' +
                     '• Bot restarts are safe mid-tournament: polling resumes and results aren\'t double-counted.\n' +
-                    '• `/clear-all` nukes whitelists on every station in the fleet — end-of-event reset.',
+                    '• `/clear-all` nukes whitelists on every station in the fleet — end-of-event reset.\n' +
+                    '• `/tournament cleanup` — after the event, deletes the bot\'s match messages from the results channel.',
                 inline: false,
             },
         )

@@ -75,6 +75,11 @@ export const data = new SlashCommandBuilder()
     .addSubcommand(sub =>
         sub.setName('fleet-info')
             .setDescription('Show the configured tournament fleet and its stations')
+    )
+    .addSubcommand(sub =>
+        sub.setName('cleanup')
+            .setDescription('Delete the bot\'s match messages from a finished tournament\'s channel')
+            .addIntegerOption(opt => opt.setName('tournament').setDescription('Tournament ID').setRequired(false))
     );
 
 export async function execute(interaction: ChatInputCommandInteraction): Promise<void> {
@@ -100,6 +105,7 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
         case 'status': return handleStatus(interaction, client);
         case 'list': return handleList(interaction, client);
         case 'fleet-info': return handleFleetInfo(interaction);
+        case 'cleanup': return handleCleanup(interaction, client);
     }
 }
 
@@ -520,6 +526,58 @@ async function handleFleetInfo(interaction: ChatInputCommandInteraction): Promis
         await interaction.editReply({ embeds: [embed] });
     } catch (err: any) {
         await interaction.editReply(`❌ Failed to fetch fleet info: ${err.message}`);
+    }
+}
+
+// ── /tournament cleanup ────────────────────────────────────────────────
+
+async function handleCleanup(interaction: ChatInputCommandInteraction, client: TournamentClient): Promise<void> {
+    await interaction.deferReply({ ephemeral: true });
+
+    const tournament = await resolveTournament(interaction, client);
+    if (!tournament) return;
+
+    if (tournament.status !== 'completed' && tournament.status !== 'cancelled') {
+        await interaction.editReply(`❌ **${tournament.name}** is still ${tournament.status}. Cleanup only runs on completed or cancelled tournaments.`);
+        return;
+    }
+    if (!tournament.results_channel_id) {
+        await interaction.editReply('❌ This tournament has no results channel recorded — nothing to clean up.');
+        return;
+    }
+
+    try {
+        const channel = await client.channels.fetch(tournament.results_channel_id) as TextChannel;
+        const botId = client.user!.id;
+        // CURRENT_TIMESTAMP is UTC "YYYY-MM-DD HH:MM:SS"
+        const cutoff = new Date(tournament.created_at.replace(' ', 'T') + 'Z').getTime();
+
+        let deleted = 0;
+        let skippedOld = 0;
+        let before: string | undefined;
+        while (true) {
+            const batch = await channel.messages.fetch({ limit: 100, before });
+            if (batch.size === 0) break;
+            before = batch.last()!.id;
+
+            const mine = batch.filter(m =>
+                m.author.id === botId && !m.pinned && m.createdTimestamp >= cutoff
+            );
+            if (mine.size > 0) {
+                // ponytail: bulkDelete skips messages >14 days old; run cleanup soon after the event or delete manually
+                const removed = await channel.bulkDelete(mine, true);
+                deleted += removed.size;
+                skippedOld += mine.size - removed.size;
+            }
+            if (batch.last()!.createdTimestamp < cutoff) break;
+        }
+
+        await interaction.editReply(
+            `🧹 Deleted **${deleted}** bot message${deleted === 1 ? '' : 's'} from <#${tournament.results_channel_id}> for **${tournament.name}**.` +
+            (skippedOld > 0 ? `\n⚠️ ${skippedOld} message(s) were older than 14 days and can't be bulk-deleted — remove those manually.` : '')
+        );
+    } catch (err: any) {
+        await interaction.editReply(`❌ Cleanup failed: ${err.message}`);
     }
 }
 
