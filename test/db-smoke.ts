@@ -7,6 +7,7 @@ import os from 'os';
 import path from 'path';
 import fs from 'fs';
 import { DatabaseService } from '../src/services/Database';
+import { TournamentEngine } from '../src/services/TournamentEngine';
 
 const tmpPath = path.join(os.tmpdir(), `strike-db-smoke-${Date.now()}.db`);
 const db = new DatabaseService(tmpPath);
@@ -83,6 +84,22 @@ try {
     m = db.addRoundWin(match.id, 1);
     assert.strictEqual(m.team1_round_wins, 2);
     assert.strictEqual(m.team2_round_wins, 1);
+
+    // roundsToWin: the grand final (highest Challonge round) runs one step
+    // longer than the rest of the bracket. Only needs the db, so the client
+    // can be omitted.
+    const engine = new TournamentEngine(db, null as any);
+    const semi = db.createMatch(t.id, 222, 1, team2.id, team3.id);
+    const grandFinal = db.createMatch(t.id, 333, 3, team2.id, team3.id);
+    const losers = db.createMatch(t.id, 444, -1, team2.id, team3.id);
+    assert.strictEqual(engine.roundsToWin(t, semi), 2, 'Bo3 elsewhere in the bracket');
+    assert.strictEqual(engine.roundsToWin(t, losers), 2, 'losers bracket is not the final');
+    assert.strictEqual(engine.roundsToWin(t, grandFinal), 3, 'grand final is Bo5');
+
+    // A single-round bracket (/test-match) has no final to promote
+    const solo = db.createTournament('One Off', 1, 'alice');
+    const soloMatch = db.createMatch(solo.id, 555, 1, team2.id, team3.id);
+    assert.strictEqual(engine.roundsToWin(solo, soloMatch), 1, 'Bo1 test match stays one round');
 
     console.log('db-smoke: all assertions passed');
 } finally {

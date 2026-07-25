@@ -586,11 +586,11 @@ export async function configureArenaForMatch(
         return true;
     }
 
-    // Whitelist reads as "TEAMNAME,Player1,Player2" — the team name entry
+    // Whitelist reads as "Team: TEAMNAME,Player1,Player2" — the team name entry
     // matches no real player, it's display-only so people can tell whose
     // arena this is. Commas are stripped from labels to keep entries intact.
     const labelPrefix = (label?: string) =>
-        label ? `${label.replace(/,/g, ' ').trim().toUpperCase()},` : WHITELIST_PREFIX;
+        label ? `Team: ${label.replace(/,/g, ' ').trim().toUpperCase()},` : WHITELIST_PREFIX;
 
     const configUrl = `${API_BASE}/stations/${stationId}/config?include_fleet_config=true&include_event_config=false`;
     const team0Whitelist = labelPrefix(team0Label) + toWhitelistNames(team0Players).join(',');

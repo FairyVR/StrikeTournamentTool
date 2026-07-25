@@ -536,9 +536,22 @@ export class TournamentEngine {
     }
 
     /**
+     * Rounds a team must win to take a match. The grand final is played one
+     * step longer than the rest of the bracket (Bo3 → Bo5). Challonge numbers
+     * winners-bracket rounds 1..n and losers -1..-n, so the grand final (and
+     * its reset) sit on the highest positive round. A single-round bracket has
+     * no final to promote — that's /test-match, which stays as short as asked.
+     */
+    roundsToWin(tournament: TournamentRow, match: MatchRow): number {
+        const rounds = new Set(this.db.getMatchesByTournament(tournament.id).map(m => m.round));
+        const isFinal = rounds.size > 1 && match.round === Math.max(...rounds);
+        return Math.ceil((tournament.best_of + (isFinal ? 2 : 0)) / 2);
+    }
+
+    /**
      * Handles one locked-in round win (the in-game "match win" event fires
      * per round — first to 11, win by 2, cap 21). Completes the bracket
-     * match only once a team reaches ceil(best_of / 2) rounds; until then
+     * match only once a team reaches the required round count; until then
      * the arena whitelist is left untouched so players aren't kicked
      * mid-series.
      */
@@ -554,7 +567,7 @@ export class TournamentEngine {
 
         const side = match.team1_id === winnerTeamId ? 1 : 2;
         const updated = this.db.addRoundWin(matchId, side);
-        const needed = Math.ceil(tournament.best_of / 2);
+        const needed = this.roundsToWin(tournament, match);
         const seriesCsv = `${updated.team1_round_wins}-${updated.team2_round_wins}`;
 
         if (Math.max(updated.team1_round_wins, updated.team2_round_wins) >= needed) {
@@ -588,10 +601,21 @@ export class TournamentEngine {
         // Update match in DB
         this.db.updateMatchResult(matchId, winnerTeamId, scoresCsv);
 
-        // Clear arena whitelist
+        // Clear arena whitelist — but only if the arena is still reserved to
+        // THIS match. Re-resolving an older match (e.g. /force-result repairing
+        // a bad result) must not kick the players out of whatever match is
+        // running on that arena now.
         if (match.arena_key && tournament.station_id) {
-            await clearWhitelist(tournament.station_id, tournament.station_name ?? '', [match.arena_key]);
-            this.db.releaseArena(match.arena_key);
+            const reservation = this.db.getArenaReservation(match.arena_key);
+            if (!reservation || reservation.match_id === matchId) {
+                await clearWhitelist(tournament.station_id, tournament.station_name ?? '', [match.arena_key]);
+                this.db.releaseArena(match.arena_key);
+            } else {
+                console.log(
+                    `[TournamentEngine] Not clearing ${match.arena_key} for match ${matchId} — ` +
+                    `it is now in use by match ${reservation.match_id}`
+                );
+            }
         }
 
         // Report to Challonge
@@ -725,6 +749,15 @@ export class TournamentEngine {
         // Staff override wins immediately — discard any pending auto-result
         this.db.deletePendingResult(matchId);
 
-        await this.processMatchResult(match.tournament_id, matchId, winnerTeamId, '1-0');
+        // Report the rounds actually played, but never a score that
+        // contradicts the winner staff just declared
+        const winnerIsTeam1 = winnerTeamId === match.team1_id;
+        const hi = Math.max(match.team1_round_wins, match.team2_round_wins);
+        const lo = Math.min(match.team1_round_wins, match.team2_round_wins);
+        const scoresCsv = hi > lo
+            ? (winnerIsTeam1 ? `${hi}-${lo}` : `${lo}-${hi}`)
+            : (winnerIsTeam1 ? '1-0' : '0-1');
+
+        await this.processMatchResult(match.tournament_id, matchId, winnerTeamId, scoresCsv);
     }
 }
