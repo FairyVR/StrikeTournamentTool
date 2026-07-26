@@ -17,7 +17,17 @@ export const data = new SlashCommandBuilder()
     .addUserOption(opt => opt.setName('team2_player1').setDescription('Team 2, player 1').setRequired(true))
     .addUserOption(opt => opt.setName('team2_player2').setDescription('Team 2, player 2').setRequired(true))
     .addStringOption(opt => opt.setName('team1_name').setDescription('Team 1 name').setRequired(true))
-    .addStringOption(opt => opt.setName('team2_name').setDescription('Team 2 name').setRequired(true));
+    .addStringOption(opt => opt.setName('team2_name').setDescription('Team 2 name').setRequired(true))
+    .addIntegerOption(opt =>
+        opt.setName('best_of')
+            .setDescription('Best of N rounds for the test match (default: 1)')
+            .addChoices(
+                { name: 'Best of 1', value: 1 },
+                { name: 'Best of 3', value: 3 },
+                { name: 'Best of 5', value: 5 },
+            )
+            .setRequired(false)
+    );
 
 export async function execute(interaction: ChatInputCommandInteraction): Promise<void> {
     const client = interaction.client as TournamentClient;
@@ -39,6 +49,7 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
     ];
     const team1Name = interaction.options.getString('team1_name', true);
     const team2Name = interaction.options.getString('team2_name', true);
+    const bestOf = interaction.options.getInteger('best_of') ?? 1;
 
     if (new Set(playerIds).size !== 4) {
         await interaction.editReply('❌ All four players must be different Discord users.');
@@ -57,7 +68,7 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
 
     const tournament = await client.engine.createTournament(
         `TEST MATCH ${new Date().toISOString()}`,
-        1,
+        bestOf,
         interaction.user.id,
     );
 
@@ -100,7 +111,7 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
             .setTitle('🧪 Test Match Started')
             .setColor('#00FF7F')
             .setDescription(
-                `**${team1Name}** vs **${team2Name}** on **${station.stationName}**\n\n` +
+                `**${team1Name}** vs **${team2Name}** (Bo${bestOf}, first to ${Math.ceil(bestOf / 2)}) on **${station.stationName}**\n\n` +
                 `All four players were DMed their arena. Play it out — score detection runs the same as a real tournament.\n\n` +
                 `⚠️ **This created tournament ID \`${tournament.id}\`.** While it's active, other \`/tournament\` and \`/bracket\` ` +
                 `commands run *without* a \`tournament\` ID will default to it instead of the live event. Pass ` +
