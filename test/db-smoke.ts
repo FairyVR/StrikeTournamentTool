@@ -101,6 +101,39 @@ try {
     const soloMatch = db.createMatch(solo.id, 555, 1, team2.id, team3.id);
     assert.strictEqual(engine.roundsToWin(solo, soloMatch), 1, 'Bo1 test match stays one round');
 
+    // Check-in: partitions full teams, first press wins, partnerless teams
+    // appear in neither list (so /start never drops something already culled)
+    const ct = db.createTournament('Check-In Cup', 3, 'alice');
+    const present = db.createTeam(ct.id, 'Present', 'alice');
+    db.joinTeam(present.id, 'bob');
+    const absent = db.createTeam(ct.id, 'Absent', 'bob');
+    db.joinTeam(absent.id, 'carol');
+    const partnerless = db.createTeam(ct.id, 'Solo', 'carol');
+
+    assert.strictEqual(db.getCheckedInTeams(ct.id).length, 0, 'nobody checked in yet');
+    assert.deepStrictEqual(
+        db.getUncheckedTeams(ct.id).map(x => x.team_name).sort(),
+        ['Absent', 'Present'],
+        'partnerless team is excluded from check-in tracking',
+    );
+
+    assert.strictEqual(db.checkInTeam(present.id), true, 'first check-in takes');
+    const firstStamp = db.getTeam(present.id)!.checked_in_at;
+    assert.ok(firstStamp, 'check-in records a timestamp');
+    assert.strictEqual(db.checkInTeam(present.id), false, 'partner pressing again is a noop');
+    assert.strictEqual(db.getTeam(present.id)!.checked_in_at, firstStamp, 'timestamp does not move');
+
+    assert.deepStrictEqual(db.getCheckedInTeams(ct.id).map(x => x.team_name), ['Present']);
+    assert.deepStrictEqual(db.getUncheckedTeams(ct.id).map(x => x.team_name), ['Absent']);
+    assert.strictEqual(db.getTeam(partnerless.id)!.checked_in_at, null, 'solo team never auto-checks-in');
+
+    // 'checkin' must resolve as the active tournament or every /tournament
+    // subcommand breaks mid-window
+    db.updateTournamentStatus(ct.id, 'checkin');
+    assert.strictEqual(db.getCheckInTournament()!.id, ct.id);
+    assert.strictEqual(db.getActiveTournament()!.id, ct.id, 'checkin counts as active for resolution');
+    assert.strictEqual(db.getRegistrationTournament(), undefined, 'signups stay blocked during check-in');
+
     console.log('db-smoke: all assertions passed');
 } finally {
     db.close();

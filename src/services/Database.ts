@@ -14,7 +14,7 @@ export interface PlayerRow {
 export interface TournamentRow {
     id: number;
     name: string;
-    status: string; // draft | registration | closed | active | paused | completed | cancelled
+    status: string; // draft | registration | closed | checkin | active | paused | completed | cancelled
     challonge_id: number | null;
     challonge_url: string | null;
     station_id: string | null;
@@ -23,6 +23,8 @@ export interface TournamentRow {
     arena_keys: string | null; // JSON array
     registration_channel_id: string | null;
     registration_message_id: string | null;
+    checkin_channel_id: string | null;
+    checkin_message_id: string | null;
     results_channel_id: string | null;
     created_by: string;
     created_at: string;
@@ -38,6 +40,7 @@ export interface TeamRow {
     player2_discord_id: string | null;
     challonge_participant_id: number | null;
     seed: number | null;
+    checked_in_at: string | null;
     registered_at: string;
 }
 
@@ -114,6 +117,8 @@ export class DatabaseService {
                 arena_keys TEXT,
                 registration_channel_id TEXT,
                 registration_message_id TEXT,
+                checkin_channel_id TEXT,
+                checkin_message_id TEXT,
                 results_channel_id TEXT,
                 created_by TEXT NOT NULL,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -131,6 +136,7 @@ export class DatabaseService {
                 player2_discord_id TEXT,
                 challonge_participant_id INTEGER,
                 seed INTEGER,
+                checked_in_at TIMESTAMP,
                 registered_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (tournament_id) REFERENCES tournaments(id),
                 FOREIGN KEY (player1_discord_id) REFERENCES players(discord_id),
@@ -205,6 +211,20 @@ export class DatabaseService {
                 // column already exists
             }
         }
+
+        // Migration for DBs created before check-in existed. All nullable:
+        // SQLite rejects NOT NULL and CURRENT_TIMESTAMP defaults on ADD COLUMN.
+        for (const stmt of [
+            'ALTER TABLE teams ADD COLUMN checked_in_at TIMESTAMP',
+            'ALTER TABLE tournaments ADD COLUMN checkin_channel_id TEXT',
+            'ALTER TABLE tournaments ADD COLUMN checkin_message_id TEXT',
+        ]) {
+            try {
+                this.db.exec(stmt);
+            } catch {
+                // column already exists
+            }
+        }
     }
 
     // ── Player Operations ──────────────────────────────────────────────
@@ -242,13 +262,19 @@ export class DatabaseService {
 
     getActiveTournament(): TournamentRow | undefined {
         return this.db.prepare(
-            "SELECT * FROM tournaments WHERE status IN ('registration', 'closed', 'active', 'paused') ORDER BY id DESC LIMIT 1"
+            "SELECT * FROM tournaments WHERE status IN ('registration', 'closed', 'checkin', 'active', 'paused') ORDER BY id DESC LIMIT 1"
         ).get() as TournamentRow | undefined;
     }
 
     getRegistrationTournament(): TournamentRow | undefined {
         return this.db.prepare(
             "SELECT * FROM tournaments WHERE status = 'registration' ORDER BY id DESC LIMIT 1"
+        ).get() as TournamentRow | undefined;
+    }
+
+    getCheckInTournament(): TournamentRow | undefined {
+        return this.db.prepare(
+            "SELECT * FROM tournaments WHERE status = 'checkin' ORDER BY id DESC LIMIT 1"
         ).get() as TournamentRow | undefined;
     }
 
@@ -277,6 +303,11 @@ export class DatabaseService {
 
     updateTournamentRegistration(id: number, channelId: string, messageId: string): void {
         this.db.prepare('UPDATE tournaments SET registration_channel_id = ?, registration_message_id = ? WHERE id = ?')
+            .run(channelId, messageId, id);
+    }
+
+    updateTournamentCheckIn(id: number, channelId: string, messageId: string): void {
+        this.db.prepare('UPDATE tournaments SET checkin_channel_id = ?, checkin_message_id = ? WHERE id = ?')
             .run(channelId, messageId, id);
     }
 
@@ -319,6 +350,26 @@ export class DatabaseService {
         return this.db.prepare(
             'SELECT * FROM teams WHERE tournament_id = ? AND player2_discord_id IS NULL ORDER BY registered_at'
         ).all(tournamentId) as TeamRow[];
+    }
+
+    getCheckedInTeams(tournamentId: number): TeamRow[] {
+        return this.db.prepare(
+            'SELECT * FROM teams WHERE tournament_id = ? AND player2_discord_id IS NOT NULL AND checked_in_at IS NOT NULL ORDER BY checked_in_at'
+        ).all(tournamentId) as TeamRow[];
+    }
+
+    getUncheckedTeams(tournamentId: number): TeamRow[] {
+        return this.db.prepare(
+            'SELECT * FROM teams WHERE tournament_id = ? AND player2_discord_id IS NOT NULL AND checked_in_at IS NULL ORDER BY registered_at'
+        ).all(tournamentId) as TeamRow[];
+    }
+
+    /** First check-in wins — a second press (or the partner's) leaves the time alone. */
+    checkInTeam(teamId: number): boolean {
+        const result = this.db.prepare(
+            'UPDATE teams SET checked_in_at = ? WHERE id = ? AND checked_in_at IS NULL'
+        ).run(new Date().toISOString(), teamId);
+        return result.changes > 0;
     }
 
     /** Atomically claims the open slot. Returns false if the team was already full (or gone). */

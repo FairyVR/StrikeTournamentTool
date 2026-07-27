@@ -81,6 +81,56 @@ export function buildRegistrationButtons(): ActionRowBuilder<ButtonBuilder> {
     );
 }
 
+// ── Check-In Embed ─────────────────────────────────────────────────────
+
+export interface CheckInEmbedState {
+    closed?: boolean;
+    note?: string;
+}
+
+export function buildCheckInEmbed(
+    tournament: TournamentRow,
+    checkedIn: TeamRow[],
+    waiting: TeamRow[],
+    state: CheckInEmbedState = {},
+): EmbedBuilder {
+    const total = checkedIn.length + waiting.length;
+    const teamList = (teams: TeamRow[]) => {
+        const shown = teams.slice(0, 15).map(t => `• **${t.team_name}**`);
+        if (teams.length > 15) shown.push(`…and ${teams.length - 15} more`);
+        return shown.join('\n');
+    };
+
+    const embed = new EmbedBuilder()
+        .setTitle(`📣 ${tournament.name} — Check In`)
+        .setColor(state.closed ? '#95A5A6' : '#FFD700')
+        .setDescription(
+            state.closed
+                ? (state.note ?? 'Check-in is closed.')
+                : `**${checkedIn.length}/${total}** teams checked in — ` +
+                  `either player can click the button for the whole team.\n` +
+                  `-# Teams that haven't checked in when staff start the bracket are removed.`
+        );
+
+    if (checkedIn.length > 0) {
+        embed.addFields({ name: `✅ Checked In (${checkedIn.length})`, value: teamList(checkedIn), inline: true });
+    }
+    if (waiting.length > 0) {
+        embed.addFields({ name: `⏳ Waiting (${waiting.length})`, value: teamList(waiting), inline: true });
+    }
+
+    return embed;
+}
+
+export function buildCheckInButton(): ActionRowBuilder<ButtonBuilder> {
+    return new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+            .setCustomId('tournament_checkin')
+            .setLabel('✅ Check In')
+            .setStyle(ButtonStyle.Success),
+    );
+}
+
 // ── Match Found Embed ──────────────────────────────────────────────────
 
 export function buildMatchFoundEmbed(
@@ -221,6 +271,7 @@ export function buildTournamentStatusEmbed(
         draft: '📝',
         registration: '📋',
         closed: '🔒',
+        checkin: '📣',
         active: '🔴',
         paused: '⏸️',
         completed: '✅',

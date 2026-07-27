@@ -14,6 +14,8 @@ import {
     buildChampionEmbed,
     buildRegistrationEmbed,
     buildRegistrationButtons,
+    buildCheckInEmbed,
+    buildCheckInButton,
     MATCH_FORFEIT_MINUTES,
 } from '../utils/embeds';
 
@@ -128,6 +130,125 @@ export class TournamentEngine {
             await message.edit({ embeds: [embed], components: [] });
         } catch (err) {
             console.error('[TournamentEngine] Failed to finalize registration message:', err);
+        }
+    }
+
+    /**
+     * Opens the pre-start check-in window. Posts its own message rather than
+     * reusing the registration one, so the registration message stays in its
+     * finalized state and updateRegistrationEmbed's status guard is moot.
+     */
+    async openCheckIn(tournamentId: number, channel: TextChannel): Promise<void> {
+        const tournament = this.db.getTournament(tournamentId);
+        if (!tournament) throw new Error('Tournament not found');
+
+        // Culls partnerless teams and finalizes the registration message
+        if (tournament.status === 'registration') {
+            await this.closeRegistration(tournamentId);
+        }
+
+        this.db.updateTournamentStatus(tournamentId, 'checkin');
+
+        const teams = this.db.getFullTeams(tournamentId);
+        const embed = buildCheckInEmbed(this.db.getTournament(tournamentId)!, [], teams);
+
+        // Ping in-channel: DMs alone are unreliable (many users disable them)
+        const playerIds = teams.flatMap(t => [t.player1_discord_id, t.player2_discord_id].filter(Boolean) as string[]);
+        const message = await channel.send({
+            content: playerIds.map(id => `<@${id}>`).join(' '),
+            embeds: [embed],
+            components: [buildCheckInButton()],
+        });
+        this.db.updateTournamentCheckIn(tournamentId, channel.id, message.id);
+
+        for (const id of playerIds) {
+            await this.notifyUser(
+                id,
+                `📣 Check-in is open for **${tournament.name}** — head to <#${channel.id}> and hit **Check In**. ` +
+                `Either teammate can do it. Teams that haven't checked in when the bracket starts are removed.`,
+            );
+        }
+
+        console.log(`[TournamentEngine] Opened check-in for "${tournament.name}" (${teams.length} teams) in #${channel.name}`);
+    }
+
+    async updateCheckInEmbed(tournamentId: number): Promise<void> {
+        const tournament = this.db.getTournament(tournamentId);
+        if (!tournament?.checkin_channel_id || !tournament?.checkin_message_id) return;
+        // Never re-render the open state over a finalized message
+        if (tournament.status !== 'checkin') return;
+
+        try {
+            const channel = await this.client.channels.fetch(tournament.checkin_channel_id) as TextChannel;
+            if (!channel) return;
+
+            const message = await channel.messages.fetch(tournament.checkin_message_id);
+            if (!message) return;
+
+            const embed = buildCheckInEmbed(
+                tournament,
+                this.db.getCheckedInTeams(tournamentId),
+                this.db.getUncheckedTeams(tournamentId),
+            );
+            await message.edit({ embeds: [embed], components: [buildCheckInButton()] });
+        } catch (err) {
+            console.error('[TournamentEngine] Failed to update check-in embed:', err);
+        }
+    }
+
+    /**
+     * Ends the check-in window: removes every team that never checked in and
+     * tells both its members. Returns the removed teams so staff see who was
+     * dropped. Call before reading getFullTeams for the bracket.
+     */
+    async closeCheckIn(tournamentId: number): Promise<TeamRow[]> {
+        const tournament = this.db.getTournament(tournamentId);
+        if (!tournament) throw new Error('Tournament not found');
+
+        const noShows = this.db.getUncheckedTeams(tournamentId);
+        for (const team of noShows) {
+            this.db.deleteTeam(team.id);
+            const members = [team.player1_discord_id, team.player2_discord_id].filter(Boolean) as string[];
+            for (const id of members) {
+                await this.notifyUser(
+                    id,
+                    `⚠️ **${team.team_name}** didn't check in before **${tournament.name}** started, ` +
+                    `so it was removed from the bracket. Talk to staff if this is wrong.`,
+                );
+            }
+        }
+
+        const checkedIn = this.db.getCheckedInTeams(tournamentId);
+        await this.finalizeCheckInMessage(
+            tournamentId,
+            `🔒 Check-in is closed — **${checkedIn.length}** teams in the bracket` +
+            (noShows.length > 0 ? `, **${noShows.length}** removed for not checking in.` : '.'),
+        );
+
+        console.log(`[TournamentEngine] Closed check-in for "${tournament.name}" (${noShows.length} no-shows removed)`);
+        return noShows;
+    }
+
+    private async finalizeCheckInMessage(tournamentId: number, note: string): Promise<void> {
+        const tournament = this.db.getTournament(tournamentId);
+        if (!tournament?.checkin_channel_id || !tournament?.checkin_message_id) return;
+
+        try {
+            const channel = await this.client.channels.fetch(tournament.checkin_channel_id) as TextChannel;
+            if (!channel) return;
+
+            const message = await channel.messages.fetch(tournament.checkin_message_id);
+            if (!message) return;
+
+            const embed = buildCheckInEmbed(
+                tournament,
+                this.db.getCheckedInTeams(tournamentId),
+                [],
+                { closed: true, note },
+            );
+            await message.edit({ embeds: [embed], components: [] });
+        } catch (err) {
+            console.error('[TournamentEngine] Failed to finalize check-in message:', err);
         }
     }
 
@@ -259,6 +380,8 @@ export class TournamentEngine {
 
         this.db.updateTournamentStatus(tournamentId, 'cancelled');
         await this.finalizeRegistrationMessage(tournamentId, 'cancelled');
+        // Leaves no live check-in button behind if we cancelled mid-window
+        await this.finalizeCheckInMessage(tournamentId, '❌ This tournament was cancelled.');
         console.log(`[TournamentEngine] Cancelled tournament "${tournament.name}"`);
     }
 

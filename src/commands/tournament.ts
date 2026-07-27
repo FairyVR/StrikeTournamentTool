@@ -10,6 +10,7 @@ import {
     ComponentType,
 } from 'discord.js';
 import { isStaff } from '../services/StaffService';
+import { TeamRow } from '../services/Database';
 import { TournamentClient } from '../index';
 import { pickFleetAndStation } from '../utils/station-picker';
 import { buildTournamentStatusEmbed } from '../utils/embeds';
@@ -42,6 +43,12 @@ export const data = new SlashCommandBuilder()
         sub.setName('close')
             .setDescription('Close tournament registration')
             .addIntegerOption(opt => opt.setName('tournament').setDescription('Tournament ID').setRequired(false))
+    )
+    .addSubcommand(sub =>
+        sub.setName('checkin')
+            .setDescription('Open the pre-start check-in window in this channel')
+            .addIntegerOption(opt => opt.setName('tournament').setDescription('Tournament ID').setRequired(false))
+            .addStringOption(opt => opt.setName('team').setDescription('Check this team in manually (staff override)').setRequired(false))
     )
     .addSubcommand(sub =>
         sub.setName('start')
@@ -93,6 +100,7 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
         case 'create': return handleCreate(interaction, client);
         case 'open': return handleOpen(interaction, client);
         case 'close': return handleClose(interaction, client);
+        case 'checkin': return handleCheckIn(interaction, client);
         case 'start': return handleStart(interaction, client);
         case 'pause': return handlePause(interaction, client);
         case 'resume': return handleResume(interaction, client);
@@ -183,7 +191,71 @@ async function handleClose(interaction: ChatInputCommandInteraction, client: Tou
     await interaction.editReply(
         `✅ Registration closed for **${tournament.name}**.\n` +
         `**${fullTeams.length}** complete teams ready.\n\n` +
-        `Use \`/tournament start\` to begin the bracket.`
+        `Use \`/tournament checkin\` about 15 minutes before you start the bracket.`
+    );
+}
+
+// ── /tournament checkin ────────────────────────────────────────────────
+
+async function handleCheckIn(interaction: ChatInputCommandInteraction, client: TournamentClient): Promise<void> {
+    await interaction.deferReply({ ephemeral: true });
+
+    const tournament = await resolveTournament(interaction, client);
+    if (!tournament) return;
+
+    const teamName = interaction.options.getString('team');
+
+    // Staff override: check a team in on its behalf. Without this, a player
+    // with broken DMs/Discord has no way back into a bracket that auto-drops
+    // no-shows.
+    if (teamName) {
+        if (tournament.status !== 'checkin') {
+            await interaction.editReply(`❌ Check-in isn't open (current: ${tournament.status}).`);
+            return;
+        }
+
+        const target = client.database.getTeamsByTournament(tournament.id)
+            .find(t => t.team_name.toLowerCase() === teamName.toLowerCase());
+        if (!target) {
+            await interaction.editReply(`❌ No team named **${teamName}** in **${tournament.name}**.`);
+            return;
+        }
+        if (!target.player2_discord_id) {
+            await interaction.editReply(`❌ **${target.team_name}** has no partner, so it can't be checked in.`);
+            return;
+        }
+
+        const changed = client.database.checkInTeam(target.id);
+        await client.engine.updateCheckInEmbed(tournament.id);
+        await interaction.editReply(
+            changed
+                ? `✅ Checked in **${target.team_name}** manually.`
+                : `ℹ️ **${target.team_name}** was already checked in.`
+        );
+        return;
+    }
+
+    if (tournament.status !== 'registration' && tournament.status !== 'closed') {
+        await interaction.editReply(
+            `❌ Can't open check-in from **${tournament.status}**. ` +
+            `Run this after \`/tournament open\`, before \`/tournament start\`.`
+        );
+        return;
+    }
+
+    const fullTeams = client.database.getFullTeams(tournament.id);
+    if (fullTeams.length < 2) {
+        await interaction.editReply(`❌ Need at least 2 full teams to check in. Currently: ${fullTeams.length}.`);
+        return;
+    }
+
+    await client.engine.openCheckIn(tournament.id, interaction.channel as TextChannel);
+
+    await interaction.editReply(
+        `📣 Check-in is open for **${tournament.name}** — **${fullTeams.length}** teams pinged.\n` +
+        `Either teammate can click the button. Teams that haven't checked in when you run ` +
+        `\`/tournament start\` are removed from the bracket.\n\n` +
+        `Override for anyone having Discord trouble: \`/tournament checkin team:<name>\`.`
     );
 }
 
@@ -195,9 +267,26 @@ async function handleStart(interaction: ChatInputCommandInteraction, client: Tou
     const tournament = await resolveTournament(interaction, client);
     if (!tournament) return;
 
-    if (tournament.status !== 'registration' && tournament.status !== 'draft' && tournament.status !== 'closed') {
+    if (tournament.status !== 'registration' && tournament.status !== 'draft'
+        && tournament.status !== 'closed' && tournament.status !== 'checkin') {
         await interaction.editReply(`❌ Tournament is in **${tournament.status}** state and cannot be started.`);
         return;
+    }
+
+    // Drop no-shows before counting — fullTeams below seeds the bracket.
+    // Deletion is irreversible, so verify the survivors can field a bracket
+    // *before* culling; otherwise a mistimed /start wipes the event.
+    let dropped: TeamRow[] = [];
+    if (tournament.status === 'checkin') {
+        const checkedIn = client.database.getCheckedInTeams(tournament.id);
+        if (checkedIn.length < 2) {
+            await interaction.editReply(
+                `❌ Only **${checkedIn.length}** team(s) have checked in — need at least 2. ` +
+                `Nothing was removed. Give them longer, or use \`/tournament checkin team:<name>\` to check someone in manually.`
+            );
+            return;
+        }
+        dropped = await client.engine.closeCheckIn(tournament.id);
     }
 
     const fullTeams = client.database.getFullTeams(tournament.id);
@@ -268,9 +357,12 @@ async function handleStart(interaction: ChatInputCommandInteraction, client: Tou
                 { name: 'Format', value: `Double Elimination • Bo${updatedTournament.best_of}`, inline: true },
             )
             .setDescription(
-                updatedTournament.challonge_url
-                    ? `[🔗 View Bracket on Challonge](${updatedTournament.challonge_url})`
-                    : ''
+                (updatedTournament.challonge_url
+                    ? `[🔗 View Bracket on Challonge](${updatedTournament.challonge_url})\n`
+                    : '') +
+                (dropped.length > 0
+                    ? `\n⚠️ Dropped for not checking in: ${dropped.map(t => `**${t.team_name}**`).join(', ')}`
+                    : '')
             )
             .setTimestamp();
 
@@ -446,6 +538,7 @@ async function handleList(interaction: ChatInputCommandInteraction, client: Tour
         draft: '📝',
         registration: '📋',
         closed: '🔒',
+        checkin: '📣',
         active: '🔴',
         paused: '⏸️',
         completed: '✅',

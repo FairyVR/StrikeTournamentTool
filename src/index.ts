@@ -23,6 +23,7 @@ import {
     handleRegisterSelect,
     handleCreateTeamModal,
     handleInviteButton,
+    handleCheckInButton,
     withdrawPlayer,
 } from './utils/registration';
 
@@ -133,6 +134,9 @@ client.on('interactionCreate', async interaction => {
                 break;
             case 'tournament_withdraw':
                 await withdrawPlayer(interaction);
+                break;
+            case 'tournament_checkin':
+                await handleCheckInButton(interaction);
                 break;
         }
     } catch (error) {

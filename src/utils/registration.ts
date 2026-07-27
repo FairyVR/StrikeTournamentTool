@@ -22,6 +22,7 @@ import { TeamRow, TournamentRow } from '../services/Database';
 //   create_team_modal:<partnerId>                 — team name modal (with partner invite)
 //   team_invite:accept:<teamId>:<inviteeId>       — partner invite buttons
 //   team_invite:decline:<teamId>:<inviteeId>
+//   tournament_checkin                            — pre-start check-in button
 
 type RegistrationEntry = ChatInputCommandInteraction | ButtonInteraction;
 
@@ -390,6 +391,55 @@ export async function handleInviteButton(interaction: ButtonInteraction): Promis
 }
 
 // ── Withdraw (shared by /withdraw and the Withdraw button) ─────────────
+
+// ── Check-In ───────────────────────────────────────────────────────────
+
+/**
+ * Either teammate checking in marks the whole team present. No staff gate —
+ * authorization is the team lookup: a non-participant has nothing to check in.
+ */
+export async function handleCheckInButton(interaction: ButtonInteraction): Promise<void> {
+    const client = interaction.client as TournamentClient;
+
+    const tournament = client.database.getCheckInTournament();
+    if (!tournament) {
+        await interaction.reply({ content: '❌ Check-in isn\'t open right now.', ephemeral: true });
+        return;
+    }
+
+    const team = client.database.getTeamByPlayer(tournament.id, interaction.user.id);
+    if (!team) {
+        await interaction.reply({
+            content: '❌ You\'re not on a team in this tournament, so there\'s nothing to check in.',
+            ephemeral: true,
+        });
+        return;
+    }
+
+    const partnerId = otherMemberId(team, interaction.user.id);
+    const partnerLine = partnerId ? `\nYour teammate <@${partnerId}> is covered too.` : '';
+
+    if (!client.database.checkInTeam(team.id)) {
+        await interaction.reply({
+            content: `✅ **${team.team_name}** is already checked in — you're all set.`,
+            ephemeral: true,
+        });
+        return;
+    }
+
+    await interaction.reply({
+        embeds: [
+            new EmbedBuilder()
+                .setTitle('✅ Checked In')
+                .setColor('#00FF7F')
+                .setDescription(`**${team.team_name}** is checked in for **${tournament.name}**.${partnerLine}`)
+                .setTimestamp(),
+        ],
+        ephemeral: true,
+    });
+
+    await client.engine.updateCheckInEmbed(tournament.id);
+}
 
 export async function withdrawPlayer(interaction: RegistrationEntry): Promise<void> {
     const client = interaction.client as TournamentClient;
