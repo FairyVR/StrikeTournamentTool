@@ -579,8 +579,8 @@ export class TournamentEngine {
         console.log(`[TournamentEngine] Match ${matchId}: round to team ${winnerTeamId}, series ${seriesCsv} (first to ${needed})`);
         await this.postToResultsChannel(
             tournament,
-            `🎯 Round to **${winner?.team_name ?? '?'}**${roundScoreCsv ? ` (${roundScoreCsv})` : ''} — ` +
-            `match #${matchId} series is now **${seriesCsv}**, first to ${needed}. Keep playing!`,
+            `🎯 #${matchId}: round to **${winner?.team_name ?? '?'}**${roundScoreCsv ? ` (${roundScoreCsv})` : ''} — ` +
+            `series **${seriesCsv}**, first to ${needed}.`,
         );
     }
 

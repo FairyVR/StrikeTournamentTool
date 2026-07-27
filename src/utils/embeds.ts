@@ -93,50 +93,21 @@ export function buildMatchFoundEmbed(
     bestOf: number,
 ): EmbedBuilder {
     const arenaName = ARENA_DISPLAY[arenaKey] ?? arenaKey;
-    const playerList = (players: string[]) =>
-        players.filter(p => p.length > 0).map(p => `• ${p}`).join('\n') || '—';
+    const roster = (players: string[]) =>
+        players.filter(p => p.length > 0).join(', ') || '—';
 
+    // Kept to a title + three lines: this fires for every match of the event,
+    // so a field grid pushes everything else out of the channel.
     return new EmbedBuilder()
-        .setTitle('⚔️ Match Ready!')
+        .setTitle(`⚔️ Match #${matchId} · Bo${bestOf} · ${arenaName}`)
         .setColor('#FF6B35')
-        .setFooter({ text: `⏰ Forfeit rule: if no round is recorded within ${MATCH_FORFEIT_MINUTES} minutes, staff may award a forfeit.` })
-        .addFields(
-            {
-                name: `🔵 ${team1.team_name}`,
-                value: playerList(team1Players),
-                inline: true,
-            },
-            {
-                name: 'VS',
-                value: '⚡',
-                inline: true,
-            },
-            {
-                name: `🟠 ${team2.team_name}`,
-                value: playerList(team2Players),
-                inline: true,
-            },
-            {
-                name: '🏟️ Arena',
-                value: arenaName,
-                inline: true,
-            },
-            {
-                name: '🎯 Best of',
-                value: `${bestOf}`,
-                inline: true,
-            },
-            {
-                name: '🆔 Match',
-                value: `#${matchId}`,
-                inline: true,
-            },
-        )
         .setDescription(
-            'Head to the arena! The bot will detect the match result automatically.\n' +
-            '-# Can\'t enter the arena? Your Meta name may not match `/set-name` — tell staff. More: `/help topic:Playing your matches`'
-        )
-        .setTimestamp();
+            `🔵 **${team1.team_name}** — ${roster(team1Players)}\n` +
+            `🟠 **${team2.team_name}** — ${roster(team2Players)}\n` +
+            `-# Head to the arena — results are detected automatically. ` +
+            `No round in ${MATCH_FORFEIT_MINUTES} min may be forfeited. ` +
+            `Can't get in? Check \`/set-name\`.`
+        );
 }
 
 // ── Match Result Embed ─────────────────────────────────────────────────
@@ -151,36 +122,11 @@ export function buildMatchResultEmbed(
     const arenaName = ARENA_DISPLAY[arenaKey] ?? arenaKey;
 
     return new EmbedBuilder()
-        .setTitle('🏁 Match Complete!')
         .setColor('#00FF7F')
-        .addFields(
-            {
-                name: '🏆 Winner',
-                value: `**${winnerTeam.team_name}**`,
-                inline: true,
-            },
-            {
-                name: '💀 Defeated',
-                value: loserTeam.team_name,
-                inline: true,
-            },
-            {
-                name: '📊 Score',
-                value: scoresCsv || 'N/A',
-                inline: true,
-            },
-            {
-                name: '🏟️ Arena',
-                value: arenaName,
-                inline: true,
-            },
-            {
-                name: '🆔 Match',
-                value: `#${matchId}`,
-                inline: true,
-            },
-        )
-        .setTimestamp();
+        .setDescription(
+            `🏁 **${winnerTeam.team_name}** def. ${loserTeam.team_name} — **${scoresCsv || 'N/A'}**\n` +
+            `-# Match #${matchId} · ${arenaName}`
+        );
 }
 
 // ── Tournament Complete Embed ──────────────────────────────────────────
