@@ -522,6 +522,10 @@ export class TournamentEngine {
             try {
                 const channel = await this.client.channels.fetch(tournament.results_channel_id) as TextChannel;
                 if (channel) {
+                    // The grand final plays 2 rounds longer than the rest of the
+                    // bracket (see roundsToWin) — show players the format they're
+                    // actually playing, not just the tournament's base best-of.
+                    const matchBestOf = this.roundsToWin(tournament, match) * 2 - 1;
                     const embed = buildMatchFoundEmbed(
                         match.id,
                         team1,
@@ -529,7 +533,7 @@ export class TournamentEngine {
                         arenaKey,
                         team0Players,
                         team1Players,
-                        tournament.best_of,
+                        matchBestOf,
                     );
                     await channel.send({
                         content: allPlayerIds.map(id => `<@${id}>`).join(' '),
