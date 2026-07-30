@@ -224,9 +224,11 @@ function buildStaffEmbed(): EmbedBuilder {
                     '1. `/tournament create name:<name>` — makes the Challonge bracket\n' +
                     '2. `/tournament open` — posts the registration embed **in the current channel**\n' +
                     '3. `/tournament close` — optional: locks signups early, removes incomplete teams\n' +
-                    '4. `/tournament checkin` — ~15 min before start: pings everyone and posts a Check In ' +
+                    '4. `/preflight` — run this before you start: API key, bracket, rosters, ' +
+                    'missing/invalid Meta names, and leftover arena whitelists, in one answer\n' +
+                    '5. `/tournament checkin` — ~15 min before start: pings everyone and posts a Check In ' +
                     'button. Either teammate can click. `team:<name>` checks someone in manually.\n' +
-                    '5. `/tournament start` — pick fleet → station → arenas. **Removes any team that ' +
+                    '6. `/tournament start` — pick fleet → station → arenas. **Removes any team that ' +
                     'never checked in.** Run it **in the channel where match announcements should go** — ' +
                     'that channel becomes the results channel.',
                 inline: false,

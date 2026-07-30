@@ -21,6 +21,10 @@ import {
 } from '../utils/embeds';
 
 export class TournamentEngine {
+    // Assignment now retries every poll tick, so the staff warning has to be
+    // once-per-match or a broken station spams the results channel every 15s.
+    private warnedAssignFailures = new Set<number>();
+
     constructor(
         private db: DatabaseService,
         private client: Client,
@@ -469,19 +473,29 @@ export class TournamentEngine {
         const team2 = this.db.getTeam(match.team2_id!);
         if (!team1 || !team2) return;
 
-        // Get Meta usernames
-        const p1a = this.db.getPlayer(team1.player1_discord_id);
-        const p1b = team1.player2_discord_id ? this.db.getPlayer(team1.player2_discord_id) : null;
-        const p2a = this.db.getPlayer(team2.player1_discord_id);
-        const p2b = team2.player2_discord_id ? this.db.getPlayer(team2.player2_discord_id) : null;
+        // Get Meta usernames. A member without one can't be whitelisted, and
+        // silently dropping them locks that player out of their own match —
+        // so hold the assignment and tell staff who to chase.
+        const memberIds = (team: TeamRow) =>
+            [team.player1_discord_id, team.player2_discord_id].filter(Boolean) as string[];
+        const missing = [...memberIds(team1), ...memberIds(team2)]
+            .filter(id => !this.db.getPlayer(id)?.meta_username);
 
-        if (!p1a || !p2a) {
-            console.error(`[TournamentEngine] Missing player data for match ${match.id}`);
+        if (missing.length > 0) {
+            console.error(`[TournamentEngine] Missing Meta name(s) for match ${match.id}: ${missing.join(', ')}`);
+            await this.warnOnce(
+                tournament,
+                match.id,
+                `⚠️ Can't start match #${match.id} (**${team1.team_name}** vs **${team2.team_name}**): ` +
+                `${missing.map(id => `<@${id}>`).join(', ')} ${missing.length > 1 ? 'have' : 'has'} no Meta name on file. ` +
+                `Run \`/set-name\` — the match is assigned automatically once it's set.`,
+            );
             return;
         }
 
-        const team0Players = [p1a.meta_username, ...(p1b ? [p1b.meta_username] : [])];
-        const team1Players = [p2a.meta_username, ...(p2b ? [p2b.meta_username] : [])];
+        const nameOf = (id: string) => this.db.getPlayer(id)!.meta_username;
+        const team0Players = memberIds(team1).map(nameOf);
+        const team1Players = memberIds(team2).map(nameOf);
 
         // Set whitelist on the arena, labeled with each team's name so the
         // dashboard shows "TEAMNAME,Player1,Player2"
@@ -496,13 +510,16 @@ export class TournamentEngine {
 
         if (!success) {
             console.error(`[TournamentEngine] Failed to whitelist arena ${arenaKey} for match ${match.id}`);
-            await this.postToResultsChannel(
+            await this.warnOnce(
                 tournament,
+                match.id,
                 `⚠️ Couldn't whitelist ${arenaDisplayName(arenaKey)} for **${team1.team_name}** vs **${team2.team_name}** (match ${match.id}). ` +
-                `Staff: check the station/API — assignment retries automatically after the next match completes.`,
+                `Staff: check the station/API — assignment retries automatically every 15s.`,
             );
             return;
         }
+
+        this.warnedAssignFailures.delete(match.id);
 
         // Reserve arena and update match
         this.db.reserveArena(arenaKey, match.id, tournament.id);
@@ -558,6 +575,13 @@ export class TournamentEngine {
         }
 
         console.log(`[TournamentEngine] Assigned match ${match.id} (${team1.team_name} vs ${team2.team_name}) to arena ${arenaKey}`);
+    }
+
+    /** Staff warning that repeats every retry tick unless we gate it. */
+    private async warnOnce(tournament: TournamentRow, matchId: number, content: string): Promise<void> {
+        if (this.warnedAssignFailures.has(matchId)) return;
+        this.warnedAssignFailures.add(matchId);
+        await this.postToResultsChannel(tournament, content);
     }
 
     private async postToResultsChannel(tournament: TournamentRow, content: string): Promise<void> {

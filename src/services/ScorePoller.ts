@@ -54,6 +54,7 @@ export class ScorePoller {
             for (const tournament of tournaments) {
                 await this.pollTournament(tournament);
                 await this.checkOverdueMatches(tournament);
+                await this.retryPendingAssignments(tournament);
             }
 
             // Lock in pending results whose grace window has expired
@@ -162,6 +163,22 @@ export class ScorePoller {
             } catch (err) {
                 console.error(`[ScorePoller] Failed to announce overdue match ${match.id}:`, err);
             }
+        }
+    }
+
+    /**
+     * Re-attempts matches that are ready but unassigned — no free arena, a
+     * failed whitelist push, a player who hadn't set their Meta name yet.
+     * Assignment otherwise only runs when another match completes, so late in
+     * a bracket (nothing left to complete) a single failure stalls the event.
+     */
+    private async retryPendingAssignments(tournament: TournamentRow): Promise<void> {
+        if (this.db.getPendingMatches(tournament.id).length === 0) return;
+
+        try {
+            await this.engine.assignPendingMatches(tournament.id);
+        } catch (err) {
+            console.error(`[ScorePoller] Retry of pending assignments failed for tournament ${tournament.id}:`, err);
         }
     }
 
