@@ -8,6 +8,7 @@ import {
     verifyWhitelist,
     isConfigured,
 } from './OrionDriftApi';
+import { removeAttendeeRole } from '../utils/attendeeRole';
 import {
     buildMatchFoundEmbed,
     buildMatchResultEmbed,
@@ -87,6 +88,7 @@ export class TournamentEngine {
         const openTeams = this.db.getOpenTeams(tournamentId);
         for (const team of openTeams) {
             this.db.deleteTeam(team.id);
+            await removeAttendeeRole(this.client, team.player1_discord_id);
             await this.notifyUser(
                 team.player1_discord_id,
                 `⚠️ Registration for **${tournament.name}** has closed and your team **${team.team_name}** ` +
@@ -210,6 +212,7 @@ export class TournamentEngine {
             this.db.deleteTeam(team.id);
             const members = [team.player1_discord_id, team.player2_discord_id].filter(Boolean) as string[];
             for (const id of members) {
+                await removeAttendeeRole(this.client, id);
                 await this.notifyUser(
                     id,
                     `⚠️ **${team.team_name}** didn't check in before **${tournament.name}** started, ` +
