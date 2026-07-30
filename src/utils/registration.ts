@@ -15,6 +15,7 @@ import {
 } from 'discord.js';
 import type { TournamentClient } from '../index';
 import { TeamRow, TournamentRow } from '../services/Database';
+import { addAttendeeRole, removeAttendeeRole } from './attendeeRole';
 
 // Custom IDs owned by this module:
 //   register_team_select                          — create/join select menu
@@ -185,6 +186,8 @@ export async function handleRegisterSelect(interaction: StringSelectMenuInteract
     const leader = client.database.getPlayer(team.player1_discord_id);
     const player = client.database.getPlayer(interaction.user.id);
 
+    await addAttendeeRole(client, interaction.user.id);
+
     await interaction.update({
         embeds: [
             new EmbedBuilder()
@@ -240,6 +243,8 @@ export async function handleCreateTeamModal(interaction: ModalSubmitInteraction)
 
     const team = client.database.createTeam(tournament.id, teamName, interaction.user.id);
     const player = client.database.getPlayer(interaction.user.id);
+
+    await addAttendeeRole(client, interaction.user.id);
 
     // Partner invite: post a public message pinging the partner with accept/decline
     if (partnerId) {
@@ -375,6 +380,8 @@ export async function handleInviteButton(interaction: ButtonInteraction): Promis
 
     const leader = client.database.getPlayer(team.player1_discord_id);
 
+    await addAttendeeRole(client, inviteeId);
+
     await interaction.update({
         embeds: [
             inviteResultEmbed(
@@ -457,6 +464,8 @@ export async function withdrawPlayer(interaction: RegistrationEntry): Promise<vo
     }
 
     const result = client.database.leaveTeam(team.id, interaction.user.id);
+
+    await removeAttendeeRole(client, interaction.user.id);
 
     await interaction.reply({
         embeds: [
