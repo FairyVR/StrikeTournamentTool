@@ -237,7 +237,11 @@ function buildStaffEmbed(): EmbedBuilder {
                 name: 'During the event',
                 value:
                     '`/tournament status` — live overview with active matches\n' +
-                    '`/force-result match:<id> winner:<team>` — record a result manually (no-shows, missed detection)\n' +
+                    '`/force-result match:<id> winner:<team>` — record a result manually (no-shows, missed detection). ' +
+                    'Works on **already-completed** matches too: the bracket is reopened on Challonge and anything ' +
+                    'the wrong result advanced is rolled back and re-assigned.\n' +
+                    '`/blacklist add user:@x reason:<why>` — ban a player from all tournaments (also pulls them out ' +
+                    'of the current one); `/blacklist remove` / `list`\n' +
                     '`/tournament pause` / `resume` — stop/restart score polling\n' +
                     '`/verify` — check what\'s actually whitelisted on a station',
                 inline: false,

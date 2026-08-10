@@ -8,10 +8,10 @@ import { TournamentClient } from '../index';
 
 export const data = new SlashCommandBuilder()
     .setName('force-result')
-    .setDescription('[Staff] Manually set a match result')
+    .setDescription('[Staff] Manually set a match result (works on completed matches too)')
     .addIntegerOption(opt =>
         opt.setName('match_id')
-            .setDescription('The match ID to override')
+            .setDescription('The match ID to set or override')
             .setRequired(true)
     )
     .addStringOption(opt =>
@@ -39,7 +39,7 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
 
     const matchId = interaction.options.getInteger('match_id', true);
     const winnerInput = interaction.options.getString('winner', true);
-    const score = interaction.options.getString('score') ?? '1-0';
+    const score = interaction.options.getString('score') ?? undefined;
 
     const match = client.database.getMatch(matchId);
     if (!match) {
@@ -47,10 +47,7 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
         return;
     }
 
-    if (match.status === 'completed') {
-        await interaction.editReply('❌ This match is already completed.');
-        return;
-    }
+    const isOverride = match.status === 'completed';
 
     // Resolve winner team
     const team1 = match.team1_id ? client.database.getTeam(match.team1_id) : null;
@@ -84,22 +81,36 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
     }
 
     try {
-        await client.engine.processMatchResult(match.tournament_id, matchId, winnerTeamId, score);
+        await client.engine.forceResult(matchId, winnerTeamId, score);
+
+        // Overriding the match that ended the bracket puts the tournament back
+        // to 'active' — polling has to come back with it.
+        const tournament = client.database.getTournament(match.tournament_id);
+        if (tournament?.status === 'active' && !client.poller.isRunning()) {
+            client.poller.start();
+        }
 
         const winnerTeam = client.database.getTeam(winnerTeamId)!;
         const loserTeam = winnerTeamId === match.team1_id ? team2 : team1;
 
         const embed = new EmbedBuilder()
-            .setTitle('✅ Result Forced')
+            .setTitle(isOverride ? '♻️ Completed Result Overridden' : '✅ Result Forced')
             .setColor('#FFA500')
             .addFields(
                 { name: 'Match', value: `#${matchId}`, inline: true },
                 { name: 'Winner', value: `**${winnerTeam.team_name}**`, inline: true },
                 { name: 'Loser', value: loserTeam?.team_name ?? 'Unknown', inline: true },
-                { name: 'Score', value: score, inline: true },
+                { name: 'Score', value: client.database.getMatch(matchId)?.scores_csv ?? score ?? '—', inline: true },
                 { name: 'Forced By', value: `<@${interaction.user.id}>`, inline: true },
             )
             .setTimestamp();
+
+        if (isOverride) {
+            embed.setDescription(
+                'This match was already completed. The bracket was reopened on Challonge and any match ' +
+                'the old result had advanced was rolled back — those get re-assigned to arenas automatically.'
+            );
+        }
 
         await interaction.editReply({ embeds: [embed] });
     } catch (err: any) {

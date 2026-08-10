@@ -69,6 +69,13 @@ export interface PendingResultRow {
     scores_csv: string | null; // real score from the win event, e.g. "11-6"
 }
 
+export interface BlacklistRow {
+    discord_id: string;
+    reason: string | null;
+    added_by: string;
+    added_at: string;
+}
+
 export interface ArenaReservationRow {
     arena_key: string;
     match_id: number;
@@ -179,6 +186,15 @@ export class DatabaseService {
         `);
 
         this.db.exec(`
+            CREATE TABLE IF NOT EXISTS blacklist (
+                discord_id TEXT PRIMARY KEY,
+                reason TEXT,
+                added_by TEXT NOT NULL,
+                added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        `);
+
+        this.db.exec(`
             CREATE TABLE IF NOT EXISTS processed_events (
                 event_key TEXT PRIMARY KEY,
                 processed_at INTEGER NOT NULL
@@ -244,6 +260,33 @@ export class DatabaseService {
 
     getAllPlayers(): PlayerRow[] {
         return this.db.prepare('SELECT * FROM players ORDER BY meta_username').all() as PlayerRow[];
+    }
+
+    // ── Blacklist Operations (staff-only tournament ban) ───────────────
+
+    isBlacklisted(discordId: string): boolean {
+        return this.db.prepare('SELECT 1 FROM blacklist WHERE discord_id = ?').get(discordId) !== undefined;
+    }
+
+    getBlacklistEntry(discordId: string): BlacklistRow | undefined {
+        return this.db.prepare('SELECT * FROM blacklist WHERE discord_id = ?').get(discordId) as BlacklistRow | undefined;
+    }
+
+    addToBlacklist(discordId: string, reason: string | null, addedBy: string): void {
+        this.db.prepare(`
+            INSERT INTO blacklist (discord_id, reason, added_by)
+            VALUES (?, ?, ?)
+            ON CONFLICT(discord_id) DO UPDATE SET reason = excluded.reason, added_by = excluded.added_by, added_at = CURRENT_TIMESTAMP
+        `).run(discordId, reason, addedBy);
+    }
+
+    /** Returns false if the user wasn't blacklisted to begin with. */
+    removeFromBlacklist(discordId: string): boolean {
+        return this.db.prepare('DELETE FROM blacklist WHERE discord_id = ?').run(discordId).changes > 0;
+    }
+
+    getBlacklist(): BlacklistRow[] {
+        return this.db.prepare('SELECT * FROM blacklist ORDER BY added_at DESC').all() as BlacklistRow[];
     }
 
     // ── Tournament Operations ──────────────────────────────────────────
@@ -490,6 +533,20 @@ export class DatabaseService {
         this.db.prepare(
             "UPDATE matches SET winner_team_id = ?, scores_csv = ?, status = 'completed', completed_at = CURRENT_TIMESTAMP WHERE id = ?"
         ).run(winnerTeamId, scoresCsv, matchId);
+    }
+
+    /**
+     * Puts a match back to unplayed: no result, no arena, no rounds. Used when
+     * a staff override reopens the bracket and a downstream match that was
+     * already assigned (or completed) no longer holds.
+     */
+    resetMatch(matchId: number): void {
+        this.db.prepare(`
+            UPDATE matches
+            SET status = 'pending', winner_team_id = NULL, scores_csv = NULL, arena_key = NULL,
+                team1_round_wins = 0, team2_round_wins = 0, started_at = NULL, completed_at = NULL
+            WHERE id = ?
+        `).run(matchId);
     }
 
     assignMatchArena(matchId: number, arenaKey: string): void {

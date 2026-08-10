@@ -134,6 +134,36 @@ try {
     assert.strictEqual(db.getActiveTournament()!.id, ct.id, 'checkin counts as active for resolution');
     assert.strictEqual(db.getRegistrationTournament(), undefined, 'signups stay blocked during check-in');
 
+    // Blacklist: add/check/list/remove round-trip, re-add updates the reason
+    assert.strictEqual(db.isBlacklisted('carol'), false);
+    db.addToBlacklist('carol', 'griefing', 'alice');
+    assert.strictEqual(db.isBlacklisted('carol'), true);
+    assert.strictEqual(db.getBlacklistEntry('carol')!.reason, 'griefing');
+    db.addToBlacklist('carol', 'no-show', 'bob');
+    assert.strictEqual(db.getBlacklist().length, 1, 're-adding updates rather than duplicates');
+    assert.strictEqual(db.getBlacklistEntry('carol')!.reason, 'no-show');
+    assert.strictEqual(db.removeFromBlacklist('carol'), true);
+    assert.strictEqual(db.removeFromBlacklist('carol'), false, 'removing twice reports nothing to remove');
+    assert.strictEqual(db.isBlacklisted('carol'), false);
+
+    // resetMatch: a staff override rolls a played match back to unplayed
+    const played = db.createMatch(t.id, 666, 1, team2.id, team3.id);
+    db.assignMatchArena(played.id, '1200_full_2');
+    db.updateMatchStatus(played.id, 'active');
+    db.addRoundWin(played.id, 1);
+    db.updateMatchResult(played.id, team2.id, '2-0');
+    assert.strictEqual(db.getMatch(played.id)!.status, 'completed');
+
+    db.resetMatch(played.id);
+    const reset = db.getMatch(played.id)!;
+    assert.strictEqual(reset.status, 'pending');
+    assert.strictEqual(reset.winner_team_id, null);
+    assert.strictEqual(reset.scores_csv, null);
+    assert.strictEqual(reset.arena_key, null);
+    assert.strictEqual(reset.team1_round_wins, 0);
+    assert.strictEqual(reset.completed_at, null);
+    assert.strictEqual(reset.team1_id, team2.id, 'teams survive the reset');
+
     console.log('db-smoke: all assertions passed');
 } finally {
     db.close();

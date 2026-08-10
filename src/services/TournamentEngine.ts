@@ -808,27 +808,72 @@ export class TournamentEngine {
         const allMatches = await Challonge.getMatches(tournament.challonge_id!);
         const openMatches = allMatches.filter(m => m.state === 'open' || m.state === 'pending');
 
+        // Bring local matches in line with Challonge — normally just filling in
+        // newly resolved teams, but after a staff override it also rolls back
+        // matches the old (wrong) result had advanced.
+        await this.resyncBracketState(tournamentId, allMatches);
+
         if (openMatches.length === 0) {
             // Tournament complete!
             await this.completeTournament(tournamentId);
         } else {
-            // Update local match data with newly resolved team assignments
-            for (const cm of allMatches) {
-                if (cm.state === 'open' && cm.player1_id && cm.player2_id) {
-                    const localMatch = this.db.getMatchByChallongeId(tournamentId, cm.id);
-                    if (localMatch && (!localMatch.team1_id || !localMatch.team2_id)) {
-                        const t1 = this.db.getTeamByChallongeId(tournamentId, cm.player1_id);
-                        const t2 = this.db.getTeamByChallongeId(tournamentId, cm.player2_id);
-                        if (t1 && t2) {
-                            this.db.updateMatchTeams(localMatch.id, t1.id, t2.id);
-                        }
-                    }
-                }
-            }
-
             // Assign any newly available matches to arenas
             await this.assignPendingMatches(tournamentId);
         }
+    }
+
+    /**
+     * Mirrors Challonge's view of every unfinished match onto the local rows.
+     * Two cases matter:
+     *  - teams resolved (or changed): update them, and tear down the arena if
+     *    the match was already running with the old pairing
+     *  - a local match is 'completed' but Challonge reopened it (staff override
+     *    upstream): reset it so it gets played again
+     */
+    private async resyncBracketState(tournamentId: number, challongeMatches: Challonge.ChallongeMatch[]): Promise<void> {
+        for (const cm of challongeMatches) {
+            if (cm.state === 'complete') continue;
+
+            const local = this.db.getMatchByChallongeId(tournamentId, cm.id);
+            if (!local) continue;
+
+            const t1 = cm.player1_id ? this.db.getTeamByChallongeId(tournamentId, cm.player1_id)?.id ?? null : null;
+            const t2 = cm.player2_id ? this.db.getTeamByChallongeId(tournamentId, cm.player2_id)?.id ?? null : null;
+            const teamsChanged = t1 !== local.team1_id || t2 !== local.team2_id;
+
+            if (!teamsChanged && local.status !== 'completed') continue;
+
+            if (local.status !== 'pending') {
+                // Covers both an active match on a stale pairing and a match
+                // Challonge rolled back — either way it must be replayed.
+                await this.unassignMatch(local, tournamentId);
+            }
+            if (teamsChanged) {
+                this.db.updateMatchTeams(local.id, t1, t2);
+                console.log(`[TournamentEngine] Match ${local.id} re-synced from Challonge (teams ${local.team1_id}/${local.team2_id} → ${t1}/${t2})`);
+            }
+        }
+    }
+
+    /**
+     * Sends a match back to the pending pool: clears its arena whitelist (only
+     * if it still owns the reservation), wipes the result and round wins.
+     */
+    private async unassignMatch(match: MatchRow, tournamentId: number): Promise<void> {
+        const tournament = this.db.getTournament(tournamentId);
+
+        if (match.arena_key && tournament?.station_id) {
+            const reservation = this.db.getArenaReservation(match.arena_key);
+            if (!reservation || reservation.match_id === match.id) {
+                await clearWhitelist(tournament.station_id, tournament.station_name ?? '', [match.arena_key]);
+                this.db.releaseArena(match.arena_key);
+            }
+        }
+
+        this.db.deletePendingResult(match.id);
+        this.db.resetMatch(match.id);
+        this.warnedAssignFailures.delete(match.id);
+        console.log(`[TournamentEngine] Match ${match.id} rolled back to pending`);
     }
 
     async completeTournament(tournamentId: number): Promise<void> {
@@ -896,21 +941,39 @@ export class TournamentEngine {
 
     // ── Force Result (Staff Override) ──────────────────────────────────
 
-    async forceResult(matchId: number, winnerTeamId: number): Promise<void> {
+    async forceResult(matchId: number, winnerTeamId: number, scoreOverride?: string): Promise<void> {
         const match = this.db.getMatch(matchId);
         if (!match) throw new Error('Match not found');
 
         // Staff override wins immediately — discard any pending auto-result
         this.db.deletePendingResult(matchId);
 
+        // Overriding an already-completed match: Challonge won't accept a new
+        // winner until the match (and, if the bracket finished, the tournament)
+        // is reopened. That also rolls back everything the old result advanced,
+        // which resyncBracketState then mirrors locally.
+        if (match.status === 'completed') {
+            const tournament = this.db.getTournament(match.tournament_id);
+            if (tournament?.status === 'completed') {
+                if (tournament.challonge_id) {
+                    await Challonge.reopenTournament(tournament.challonge_id);
+                }
+                this.db.updateTournamentStatus(tournament.id, 'active');
+            }
+            if (tournament?.challonge_id && match.challonge_match_id) {
+                await Challonge.reopenMatch(tournament.challonge_id, match.challonge_match_id);
+            }
+        }
+
         // Report the rounds actually played, but never a score that
         // contradicts the winner staff just declared
         const winnerIsTeam1 = winnerTeamId === match.team1_id;
         const hi = Math.max(match.team1_round_wins, match.team2_round_wins);
         const lo = Math.min(match.team1_round_wins, match.team2_round_wins);
-        const scoresCsv = hi > lo
-            ? (winnerIsTeam1 ? `${hi}-${lo}` : `${lo}-${hi}`)
-            : (winnerIsTeam1 ? '1-0' : '0-1');
+        const scoresCsv = scoreOverride
+            ?? (hi > lo
+                ? (winnerIsTeam1 ? `${hi}-${lo}` : `${lo}-${hi}`)
+                : (winnerIsTeam1 ? '1-0' : '0-1'));
 
         await this.processMatchResult(match.tournament_id, matchId, winnerTeamId, scoresCsv);
     }

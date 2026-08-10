@@ -24,7 +24,7 @@ Requires a populated `.env` (see `.env.example`). Without `ORION_DRIFT_API_KEY`,
 
 ### Two generations of code coexist
 
-- **Tournament system** (current): `Database.ts`, `TournamentEngine.ts`, `ScorePoller.ts`, `ChallongeService.ts`, `utils/registration.ts`, commands `tournament`, `signup`, `withdraw`, `set-name`, `bracket`, `my-matches`, `force-result`, `list-names`. State in SQLite (`data/tournament.db`, better-sqlite3, synchronous, gitignored).
+- **Tournament system** (current): `Database.ts`, `TournamentEngine.ts`, `ScorePoller.ts`, `ChallongeService.ts`, `utils/registration.ts`, commands `tournament`, `signup`, `withdraw`, `set-name`, `bracket`, `my-matches`, `force-result`, `blacklist`, `list-names`. State in SQLite (`data/tournament.db`, better-sqlite3, synchronous, gitignored).
 - **Legacy whitelist tools**: `whitelist.ts`, `clear-whitelist.ts`, `clear-all.ts`, `verify.ts` + `TournamentService.ts` (in-memory state, kept only for these commands). These have their own local copies of station-picking logic; the shared pickers in `utils/station-picker.ts` / `arena-picker.ts` are used by the tournament flow.
 
 ### Tournament lifecycle (status field drives everything)

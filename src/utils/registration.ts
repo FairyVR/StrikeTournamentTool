@@ -8,6 +8,7 @@ import {
     ModalBuilder,
     ModalSubmitInteraction,
     StringSelectMenuBuilder,
+    RepliableInteraction,
     StringSelectMenuInteraction,
     TextInputBuilder,
     TextInputStyle,
@@ -31,6 +32,8 @@ type RegistrationEntry = ChatInputCommandInteraction | ButtonInteraction;
 
 export async function startRegistrationFlow(interaction: RegistrationEntry, partner?: User | null): Promise<void> {
     const client = interaction.client as TournamentClient;
+
+    if (await blockedByBlacklist(interaction)) return;
 
     const player = client.database.getPlayer(interaction.user.id);
     if (!player) {
@@ -74,6 +77,13 @@ export async function startRegistrationFlow(interaction: RegistrationEntry, part
         }
         if (partner.id === interaction.user.id) {
             await interaction.reply({ content: '❌ You can\'t invite yourself — pick a partner.', ephemeral: true });
+            return;
+        }
+        if (client.database.isBlacklisted(partner.id)) {
+            await interaction.reply({
+                content: `❌ **${partner.username}** is blacklisted from tournaments and can't be invited.`,
+                ephemeral: true,
+            });
             return;
         }
         const partnerPlayer = client.database.getPlayer(partner.id);
@@ -151,6 +161,10 @@ export async function handleRegisterSelect(interaction: StringSelectMenuInteract
     const client = interaction.client as TournamentClient;
     const choice = interaction.values[0];
 
+    // Re-checked here (and in the modal/invite handlers): the menu may have been
+    // opened before staff blacklisted them, and custom IDs survive restarts.
+    if (await blockedByBlacklist(interaction)) return;
+
     const tournament = client.database.getRegistrationTournament();
     if (!tournament) {
         await interaction.update({ content: '❌ Registration is closed.', embeds: [], components: [] });
@@ -217,6 +231,8 @@ export async function handleRegisterSelect(interaction: StringSelectMenuInteract
 export async function handleCreateTeamModal(interaction: ModalSubmitInteraction): Promise<void> {
     const client = interaction.client as TournamentClient;
     const partnerId = interaction.customId.includes(':') ? interaction.customId.split(':')[1] : null;
+
+    if (await blockedByBlacklist(interaction)) return;
 
     const teamName = interaction.fields.getTextInputValue('team_name_input').trim();
     if (!teamName || teamName.length > 32) {
@@ -351,6 +367,8 @@ export async function handleInviteButton(interaction: ButtonInteraction): Promis
     }
 
     // Accept
+    if (await blockedByBlacklist(interaction)) return;
+
     const invitee = client.database.getPlayer(inviteeId);
     if (!invitee) {
         await interaction.reply({
@@ -494,6 +512,21 @@ export async function withdrawPlayer(interaction: RegistrationEntry): Promise<vo
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────
+
+/** Staff blacklist gate: replies with the reason and returns true when blocked. */
+async function blockedByBlacklist(interaction: RepliableInteraction): Promise<boolean> {
+    const client = interaction.client as TournamentClient;
+    const entry = client.database.getBlacklistEntry(interaction.user.id);
+    if (!entry) return false;
+
+    await interaction.reply({
+        content:
+            `🚫 You are blacklisted from Strike tournaments${entry.reason ? `:\n> ${entry.reason}` : '.'}\n` +
+            `Talk to staff if you think this is a mistake.`,
+        ephemeral: true,
+    });
+    return true;
+}
 
 function buildTeamNameModal(partnerId?: string): ModalBuilder {
     return new ModalBuilder()

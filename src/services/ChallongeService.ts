@@ -205,6 +205,29 @@ export async function reportMatchResult(
     });
 }
 
+/**
+ * Un-completes a match so a new winner can be reported. Challonge also reverts
+ * every match that was fed by it, which is why the engine re-syncs afterwards.
+ */
+export async function reopenMatch(tournamentId: number, matchId: number): Promise<void> {
+    if (!isConfigured()) {
+        console.log(`[Challonge] [MOCK] Reopening match ${matchId}`);
+        return;
+    }
+
+    await challongeRequest(`/tournaments/${tournamentId}/matches/${matchId}/reopen.json`, 'POST');
+}
+
+/** Un-finalizes a tournament — required before reopening a match in a finished bracket. */
+export async function reopenTournament(tournamentId: number): Promise<void> {
+    if (!isConfigured()) {
+        console.log(`[Challonge] [MOCK] Reopening tournament ${tournamentId}`);
+        return;
+    }
+
+    await challongeRequest(`/tournaments/${tournamentId}/reopen.json`, 'POST');
+}
+
 export async function finalizeTournament(tournamentId: number): Promise<void> {
     if (!isConfigured()) {
         console.log(`[Challonge] [MOCK] Finalizing tournament ${tournamentId}`);
