@@ -1,6 +1,6 @@
 import { GuildMember } from 'discord.js';
 
-const STAFF_ROLE_IDS = [
+export const STAFF_ROLE_IDS = [
     '1480264449481904128',
     '1517783482288443494',
 ];

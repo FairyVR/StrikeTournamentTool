@@ -1,6 +1,7 @@
 import { Client, EmbedBuilder, TextChannel } from 'discord.js';
 import { DatabaseService, TournamentRow, TeamRow, MatchRow } from './Database';
 import * as Challonge from './ChallongeService';
+import { STAFF_ROLE_IDS } from './StaffService';
 import {
     configureArenaForMatch,
     clearWhitelist,
@@ -680,9 +681,10 @@ export class TournamentEngine {
 
         const team1 = match.team1_id ? this.db.getTeam(match.team1_id) : undefined;
         const team2 = match.team2_id ? this.db.getTeam(match.team2_id) : undefined;
+        const staffPing = STAFF_ROLE_IDS.map(id => `<@&${id}>`).join(' ');
         await this.postToResultsChannel(
             tournament,
-            `⏰ **Match #${matchId}** (**${team1?.team_name ?? '?'}** vs **${team2?.team_name ?? '?'}**` +
+            `${staffPing} ⏰ **Match #${matchId}** (**${team1?.team_name ?? '?'}** vs **${team2?.team_name ?? '?'}**` +
             (match.arena_key ? `, ${arenaDisplayName(match.arena_key)}` : '') +
             `) has no recorded round after ${MATCH_FORFEIT_MINUTES} minutes. ` +
             `Staff: per the forfeit rule, award the match with \`/force-result\`.`,
